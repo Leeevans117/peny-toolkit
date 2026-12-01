@@ -537,6 +537,7 @@ module.exports = function (api) {
         media.clipId = null; pollInfo(true);
       }
       if (d && d.failed && d.failed.length) api.log("Zoom: could not stretch " + d.failed.join("; "), "err");
+      if (d && d.dropped && d.dropped.length) api.log("Zoom: left alone from now on (its keys were changed or taken off by hand): " + d.dropped.join(", "));
     }, function () { refit.busy = false; });
   }
   if (window.PenyZoomRefit) clearInterval(window.PenyZoomRefit);

@@ -126,7 +126,10 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
       // Remember this clip's settings (the panel shows them again when it is re-selected) and
       // what length it was keyed for (refit re-keys it when that changes).
       base.set = { s0: p.s0, s1: p.s1, sx: p.sx, sy: p.sy, dx: p.dx, dy: p.dy, ax: p.ax, ay: p.ay, r0: p.r0, r1: p.r1, hold0: p.hold0, hold1: p.hold1, keep: p.keep, curve: [p.curve[0], p.curve[1], p.curve[2], p.curve[3]] };
-      base.applied = { inS: inS, dur: dur, draft: !!draft };
+      // What Zoom wrote (key counts, sum of the Scale values), so Stretch with the clip can tell
+      // when the keys have since been changed or taken off by hand and then leaves the clip alone.
+      var pks = mPos.getKeys();
+      base.applied = { inS: inS, dur: dur, draft: !!draft, sk: { n: got, sum: keySum(mScale, ks), pn: pks ? pks.length : 0 } };
       base.seq = String(seq.sequenceID); base.node = String(clip.nodeId);
       var where = locate(clip); if (where) { base.ti = where.ti; base.ci = where.ci; }
       return { done: { clip: name, keys: got, from: round(mScale.getValueAtKey(ks[0]) / base.scale * 100), to: round(mScale.getValueAtKey(ks[got - 1]) / base.scale * 100), dur: round(dur) }, limited: plan.limited, edge: plan.edge };
@@ -140,7 +143,7 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
   // own settings. The remembered length is written after each refit, so Cmd+Z of a refit is not
   // redone (the remembered length then matches the clip again).
   function refitAll() {
-    var bs = loadBases(), sid = String(seq.sequenceID), pp = projPath(), half = 0.5 / fps, out = [], bad = [], seen = 0;
+    var bs = loadBases(), sid = String(seq.sequenceID), pp = projPath(), half = 0.5 / fps, out = [], bad = [], seen = 0, dropped = [];
     for (var bk in bs) {
       if (!bs.hasOwnProperty(bk)) continue;
       var b = bs[bk];
@@ -151,11 +154,35 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
       if (!clip) continue;
       var inS = clip.inPoint.seconds, dur = clip.end.seconds - clip.start.seconds;
       if (Math.abs(inS - b.applied.inS) < half && Math.abs(dur - b.applied.dur) < half) continue;
-      var r = zoomClip(clip, Z.norm(b.set), bs, false);
-      if (r.error) bad.push(String(clip.name) + " (" + r.error + ")"); else out.push({ clip: String(clip.name), from: round(b.applied.dur), to: round(dur) });
+      // Only a zoom that is still exactly as Zoom left it is stretched. Keys taken off, added,
+      // or changed by hand in Effect Controls (Lee's own Scale, 1 Dec 2026) = Lee has taken the
+      // clip over: forget it and never touch it again (Reset or a new Zoom brings it back).
+      if (!stillOurs(clip, b)) { delete bs[bk]; dropped.push(String(clip.name)); continue; }
+      var was = b.applied.dur, r = zoomClip(clip, Z.norm(b.set), bs, false);
+      if (r.error) bad.push(String(clip.name) + " (" + r.error + ")"); else out.push({ clip: String(clip.name), from: round(was), to: round(dur) });
     }
-    if (out.length || bad.length) saveBases(bs);
-    return T.ok(out.length ? "Stretched the zoom on " + out.length + " clip" + (out.length === 1 ? "" : "s") + " to its new length." : "Nothing to stretch.", { refit: out, failed: bad, watched: seen });
+    if (out.length || bad.length || dropped.length) saveBases(bs);
+    return T.ok(out.length ? "Stretched the zoom on " + out.length + " clip" + (out.length === 1 ? "" : "s") + " to its new length." : "Nothing to stretch.", { refit: out, failed: bad, dropped: dropped, watched: seen });
+  }
+  // Sum of a property's key values (any key moved by hand changes it).
+  function keySum(pr, ks) { var t = 0; for (var i = 0; i < ks.length; i++) t += Number(pr.getValueAtKey(ks[i])); return t; }
+  // True when the clip's Motion keys are still the ones Zoom wrote: Scale (and Position) keyed,
+  // same number of keys, same Scale values. Records from before 1 Dec 2026 have no
+  // fingerprint and count as not ours (safer to stop stretching than to overwrite Lee's keys).
+  function stillOurs(clip, b) {
+    var sk = b.applied && b.applied.sk, mo = motionOf(clip);
+    if (!sk || !mo) return false;
+    var sc = prop(mo, ["Scale"]), po = prop(mo, ["Position"]);
+    if (!sc || !sc.isTimeVarying()) return false;
+    var ks = sc.getKeys(), n = ks ? ks.length : 0;
+    if (n !== sk.n || n < 2) return false;
+    if (typeof sk.sum !== "number" || Math.abs(keySum(sc, ks) - sk.sum) > 0.01 * n) return false;
+    if (sk.pn) {
+      if (!po || !po.isTimeVarying()) return false;
+      var pk = po.getKeys();
+      if (!pk || pk.length !== sk.pn) return false;
+    }
+    return true;
   }
   // A clip by node id, trying the track / index it had last time first (cheap), then its
   // track, then every video track.
