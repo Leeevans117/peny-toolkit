@@ -297,16 +297,27 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
   // sequence's own size, else the file's Intrinsic VideoInfo ("1080 x 1920 (1.0)"), which is the
   // original media, not a proxy. Times the Motion scale = the picture's size in sequence pixels.
   // Assumes Scale to Frame Size is off (Lee scales by hand); unverified with it on.
+  // The sequence a nested clip plays (matched by project item, else by name), or null.
+  function nestOf(pi) {
+    try { if (!pi || !pi.isSequence || !pi.isSequence()) return null; } catch (eN) { return null; }
+    var l = T.sequenceList(), byName = null, s2;
+    for (s2 = 0; s2 < l.length; s2++) {
+      var lp = null;
+      try { lp = l[s2].projectItem; } catch (eL2) {}
+      if (lp && String(lp.nodeId) === String(pi.nodeId)) return l[s2];
+      if (!byName && String(l[s2].name) === String(pi.name)) byName = l[s2];
+    }
+    return byName;
+  }
   function sourceSize(item) {
     var pi = item.projectItem;
     if (!pi) return null;
     try {
-      if (pi.isSequence && pi.isSequence()) {
-        var l = T.sequenceList();
-        for (var s2 = 0; s2 < l.length; s2++) if (l[s2].projectItem && String(l[s2].projectItem.nodeId) === String(pi.nodeId)) {
-          var st = l[s2].getSettings();
-          return { w: Number(st.videoFrameWidth), h: Number(st.videoFrameHeight), par: 1 };
-        }
+      var ns = nestOf(pi);
+      if (ns) {
+        var st = ns.getSettings(), nw = Number(st.videoFrameWidth), nh = Number(st.videoFrameHeight);
+        if (!(nw > 0 && nh > 0)) { nw = Number(ns.frameSizeHorizontal); nh = Number(ns.frameSizeVertical); }
+        if (nw > 0 && nh > 0) return { w: nw, h: nh, par: 1, nest: ns };
       }
     } catch (eS) {}
     var md = "";
@@ -320,7 +331,49 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
   function picSize(item, scale) {
     var sz = sourceSize(item);
     if (!sz || !(sz.w > 0) || !(sz.h > 0) || !(scale > 0)) return null;
-    return { w: sz.w * sz.par * scale / 100, h: sz.h * scale / 100, srcW: sz.w, srcH: sz.h };
+    return { w: sz.w * sz.par * scale / 100, h: sz.h * scale / 100, srcW: sz.w, srcH: sz.h, nest: !!sz.nest };
+  }
+  // A Motion / Opacity value as it is at source time t (seconds): keyed values at that moment.
+  function valAt(pr, t, d) {
+    if (!pr) return d;
+    try { return pr.isTimeVarying() ? pr.getValueAtTime(t) : pr.getValue(); } catch (eV) { return d; }
+  }
+  // For the preview of a nested clip: the clips seen inside the nest at nest time t, bottom to
+  // top, each with its file (for one frame from ffmpeg), its source time and the Motion that
+  // places it in the nest's frame. Deeper nests and effects other than Motion / Opacity are not
+  // drawn (the panel shows a plain panel for those). At most 6 layers.
+  function nestLayers(ns, t) {
+    var out = [], vt = ns.videoTracks;
+    for (var tr = 0; tr < vt.numTracks && out.length < 6; tr++) {
+      var track = vt[tr];
+      try { if (track.isMuted()) continue; } catch (eM) {}
+      for (var j = 0; j < track.clips.numItems; j++) {
+        var x = track.clips[j];
+        if (!(x.start.seconds <= t + 1e-6 && t < x.end.seconds)) continue;
+        var xp = x.projectItem, L = { name: String(x.name) };
+        var sp = 1;
+        try { sp = Number(x.getSpeed()) || 1; } catch (eSp) {}
+        L.at = x.inPoint.seconds + (t - x.start.seconds) * sp;
+        try { L.path = xp ? String(xp.getMediaPath()) : ""; } catch (eP) { L.path = ""; }
+        try { L.proxy = xp && xp.hasProxy() ? String(xp.getProxyPath()) : ""; } catch (eX) { L.proxy = ""; }
+        if (nestOf(xp)) L.deeper = true;
+        var sz = sourceSize(x);
+        if (sz) { L.srcW = sz.w; L.srcH = sz.h; L.par = sz.par || 1; }
+        var mo = motionOf(x), op = null;
+        for (var c = 0; c < x.components.numItems; c++) if (String(x.components[c].matchName) === "AE.ADBE Opacity") op = x.components[c];
+        if (mo) {
+          var pos = valAt(prop(mo, ["Position"]), L.at, [0.5, 0.5]), anc = valAt(prop(mo, ["Anchor Point"]), L.at, [0.5, 0.5]);
+          var sc = Number(valAt(prop(mo, ["Scale", "Scale Height"]), L.at, 100)), uni = valAt(prop(mo, ["Uniform Scale"]), L.at, true);
+          var scw = uni === false || uni === 0 ? Number(valAt(prop(mo, ["Scale Width"]), L.at, sc)) : sc;
+          L.x = Number(pos[0]); L.y = Number(pos[1]); L.ax = Number(anc[0]); L.ay = Number(anc[1]);
+          L.sh = sc; L.sw = scw; L.rot = Number(valAt(prop(mo, ["Rotation"]), L.at, 0));
+        }
+        L.opacity = op ? Number(valAt(prop(op, ["Opacity"]), L.at, 100)) : 100;
+        out.push(L);
+        break;
+      }
+    }
+    return out;
   }
   function motionOf(item) {
     var cs = item.components;
@@ -375,10 +428,21 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
       var pic = null;
       try {
         var bb2 = loadBases()[baseKey(c0)], mo4 = motionOf(c0), sc4 = mo4 ? prop(mo4, ["Scale"]) : null;
-        var bscale = bb2 && bb2.scale ? bb2.scale : (sc4 && !sc4.isTimeVarying() ? Number(sc4.getValue()) : 0);
+        // Keyed without a record (keyed by hand, or on another Mac): its Scale at the first frame.
+        var bscale = bb2 && bb2.scale ? bb2.scale : (sc4 ? Number(valAt(sc4, c0.inPoint.seconds, 0)) : 0);
         pic = picSize(c0, bscale);
       } catch (ePic) {}
-      out.clip = { pic: pic, saved: saved, measured: measured, id: String(c0.nodeId), name: String(c0.name), path: path, proxy: proxy, inS: c0.inPoint.seconds, start: c0.start.seconds, dur: c0.end.seconds - c0.start.seconds, cti: cti, speed: speed, fps: cfps, under: under };
+      // A nest: its own frame size and what is inside it at the clip's first frame, so the panel
+      // can draw the nest's picture (ffmpeg cannot read a sequence).
+      var nest = null;
+      try {
+        var ns4 = nestOf(pi);
+        if (ns4) {
+          var nz = sourceSize(c0);
+          nest = { name: String(ns4.name), w: nz ? nz.w : 0, h: nz ? nz.h : 0, layers: nestLayers(ns4, c0.inPoint.seconds) };
+        }
+      } catch (eNest) { nest = { error: String(eNest) }; }
+      out.clip = { pic: pic, nest: nest, saved: saved, measured: measured, id: String(c0.nodeId), name: String(c0.name), path: path, proxy: proxy, inS: c0.inPoint.seconds, start: c0.start.seconds, dur: c0.end.seconds - c0.start.seconds, cti: cti, speed: speed, fps: cfps, under: under };
     }
     return T.ok(clips.length ? String(clips.length) + " selected" : "nothing selected", out);
   }

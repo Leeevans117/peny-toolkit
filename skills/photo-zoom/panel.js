@@ -462,7 +462,7 @@ module.exports = function (api) {
       // The clip's first frame (27 Nov 2026): Premiere's scripting cannot see a frame hold (it
       // reports normal speed), and in a hold only the first frame is the right one.
       c.at = Math.round(c.inS * 100) / 100;
-      var key = c.id + "|" + c.path + "|" + c.at;
+      var key = c.id + "|" + c.path + "|" + c.at + (c.nest ? "|" + JSON.stringify(c.nest) : "");
       media.fpsNote = c.fps && d.fps && Math.abs(c.fps - d.fps) > 0.05
         ? c.fps.toFixed(2).replace(/\.00$/, "") + " fps clip in a " + d.fps.toFixed(2).replace(/\.00$/, "") + " fps sequence: Premiere drops or repeats frames, so moves look juddery. Right-click the clip > Time Interpolation > Optical Flow (or Frame Blending) to smooth it."
         : "";
@@ -485,6 +485,14 @@ module.exports = function (api) {
       media.dur = d.clip.dur; media.fps = d.fps || 25; media.pic = d.clip.pic || null; media.name = d.clip.name + (d.count > 1 ? " +" + (d.count - 1) : "") + (d.clip.under ? " (under playhead)" : "");
       if (key === media.key) return;
       media.key = key; if (!media.img) media.note = "Loading frame…";
+      // A nest has no file: its picture is built from the clips inside it (1 Dec 2026, Lee).
+      if (c.nest) {
+        nestFrame(c.nest, function (cv, note) {
+          if (media.key !== key) return;
+          media.img = cv; media.note = cv ? "" : note || "Could not draw this nest: showing its shape";
+        });
+        return;
+      }
       frameFor(d.clip, function (file) {
         if (media.key !== key) return;
         if (!file) { media.img = null; media.note = "No frame (offline or unreadable): showing a sample"; return; }
@@ -494,6 +502,56 @@ module.exports = function (api) {
         img.src = "file://" + encodeURI(file).replace(/#/g, "%23") + "?v=" + Date.now();
       });
     });
+  }
+  // A nested clip's picture: one frame of each clip inside the nest at the clip's first frame
+  // (bottom to top), placed with its own Motion (Position, Scale, Rotation, Anchor Point) and
+  // Opacity on a canvas the nest's shape (at most 720 px across). Other effects and nests inside
+  // the nest are not drawn. done(canvas) or done(null, why).
+  function nestFrame(n, done) {
+    if (!n || !(n.w > 0) || !(n.h > 0)) return done(null, n && n.error ? "Nest not readable: " + n.error : "Nest size not readable");
+    var layers = (n.layers || []).filter(function (L) { return !L.deeper; });
+    if (!layers.length) return done(null, (n.layers || []).length ? "Nest inside a nest: showing its shape" : "Nest is empty here: showing its shape");
+    var imgs = [], i = 0;
+    (function next() {
+      if (i >= layers.length) return draw();
+      var L = layers[i];
+      frameFor({ path: L.path, proxy: L.proxy, at: L.at }, function (file) {
+        if (!file) { imgs[i] = null; i++; return next(); }
+        var img = new Image();
+        img.onload = function () { imgs[i] = img; i++; next(); };
+        img.onerror = function () { imgs[i] = null; i++; next(); };
+        img.src = "file://" + encodeURI(file).replace(/#/g, "%23") + "?v=" + Date.now();
+      });
+    })();
+    function draw() {
+      if (!imgs.some(Boolean)) return done(null, "No frame from inside the nest: showing its shape");
+      done(nestCanvas(n, layers, imgs));
+    }
+  }
+  // Draws the layers on a canvas n.w x n.h (scaled to at most 720 across). Position and Anchor
+  // Point are fractions of the nest / the clip's frame as Premiere scripting gives them; values
+  // above 2 are taken as pixels.
+  function nestCanvas(n, layers, imgs) {
+    var q = Math.min(1, 720 / n.w), cv = document.createElement("canvas");
+    cv.width = Math.max(1, Math.round(n.w * q)); cv.height = Math.max(1, Math.round(n.h * q));
+    var g = cv.getContext("2d");
+    g.fillStyle = "#000"; g.fillRect(0, 0, cv.width, cv.height);
+    layers.forEach(function (L, j) {
+      var img = imgs[j];
+      if (!img) return;
+      var sw = L.srcW > 0 ? L.srcW * (L.par || 1) : n.w, sh = L.srcH > 0 ? L.srcH : n.h;
+      var px = typeof L.x === "number" ? (Math.abs(L.x) > 2 ? L.x : L.x * n.w) : n.w / 2;
+      var py = typeof L.y === "number" ? (Math.abs(L.y) > 2 ? L.y : L.y * n.h) : n.h / 2;
+      var ax = typeof L.ax === "number" ? (Math.abs(L.ax) > 2 ? L.ax * (L.par || 1) : L.ax * sw) : sw / 2;
+      var ay = typeof L.ay === "number" ? (Math.abs(L.ay) > 2 ? L.ay : L.ay * sh) : sh / 2;
+      g.save();
+      g.globalAlpha = Math.max(0, Math.min(1, (typeof L.opacity === "number" ? L.opacity : 100) / 100));
+      g.scale(q, q); g.translate(px, py); g.rotate((L.rot || 0) * Math.PI / 180);
+      g.scale((typeof L.sw === "number" ? L.sw : 100) / 100, (typeof L.sh === "number" ? L.sh : 100) / 100);
+      g.drawImage(img, -ax, -ay, sw, sh);
+      g.restore();
+    });
+    return cv;
   }
   // A still is shown as it is; anything else gets one frame from the middle of the clip via ffmpeg.
   function frameFor(c, done) {
@@ -669,7 +727,7 @@ module.exports = function (api) {
         g.fillStyle = color("--dim", "#aaa"); g.fillText(tlabel, bx + bw, ty);
         var room2 = bw - g.measureText(tlabel).width - fs1;
         g.textAlign = "left"; g.font = fs1 + "px -apple-system, sans-serif";
-        var full = media.note || (media.name ? media.name + (picDims().known ? "" : " · picture size unknown, shown as the frame") : "Sample"), label = full;
+        var full = media.note || (media.name ? media.name + (picDims().known ? (media.pic.nest ? " · nest " + media.pic.srcW + "×" + media.pic.srcH : "") : " · picture size unknown, shown as the frame") : "Sample"), label = full;
         while (label.length > 1 && g.measureText(label + "…").width > room2) label = label.slice(0, -1);
         g.fillText(label === full ? full : label + "…", bx, ty);
       }
