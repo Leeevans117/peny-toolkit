@@ -580,7 +580,7 @@ module.exports = function (api) {
   // nothing zoomed Premiere is never asked) and nothing else from Zoom is running.
   var refit = { busy: false };
   function anyRecord() {
-    try { var o = JSON.parse(fs.readFileSync(BASES, "utf-8")); return Object.keys(o).some(function (k) { return o[k] && o[k].applied && o[k].set; }); } catch (e) { return false; }
+    try { var o = JSON.parse(fs.readFileSync(BASES, "utf-8")); return Object.keys(o).some(function (k) { return o[k] && o[k].applied && o[k].set && !o[k].off; }); } catch (e) { return false; }
   }
   function pollRefit() {
     if (st.autofit === false || refit.busy || live.busy || pollInfo.busy || !anyRecord()) return;

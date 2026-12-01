@@ -129,6 +129,7 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
       // What Zoom wrote (key counts, sum of the Scale values), so Stretch with the clip can tell
       // when the keys have since been changed or taken off by hand and then leaves the clip alone.
       var pks = mPos.getKeys();
+      delete base.off;
       base.applied = { inS: inS, dur: dur, draft: !!draft, sk: { n: got, sum: keySum(mScale, ks), pn: pks ? pks.length : 0 } };
       base.seq = String(seq.sequenceID); base.node = String(clip.nodeId);
       var where = locate(clip); if (where) { base.ti = where.ti; base.ci = where.ci; }
@@ -147,7 +148,7 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
     for (var bk in bs) {
       if (!bs.hasOwnProperty(bk)) continue;
       var b = bs[bk];
-      if (!b || !b.set || !b.applied || b.applied.draft) continue;
+      if (!b || !b.set || !b.applied || b.applied.draft || b.off) continue;
       if (bk.indexOf(pp + "|" + sid + "|") !== 0) continue;
       seen++;
       var node = b.node || bk.split("|").pop(), clip = findClip(node, b);
@@ -156,8 +157,9 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
       if (Math.abs(inS - b.applied.inS) < half && Math.abs(dur - b.applied.dur) < half) continue;
       // Only a zoom that is still exactly as Zoom left it is stretched. Keys taken off, added,
       // or changed by hand in Effect Controls (Lee's own Scale, 1 Dec 2026) = Lee has taken the
-      // clip over: forget it and never touch it again (Reset or a new Zoom brings it back).
-      if (!stillOurs(clip, b)) { delete bs[bk]; dropped.push(String(clip.name)); continue; }
+      // clip over: it is marked off and never stretched again; its own size is kept, so Reset
+      // and a new Zoom still work (a new Zoom turns stretching back on).
+      if (!stillOurs(clip, b)) { b.off = true; dropped.push(String(clip.name)); continue; }
       var was = b.applied.dur, r = zoomClip(clip, Z.norm(b.set), bs, false);
       if (r.error) bad.push(String(clip.name) + " (" + r.error + ")"); else out.push({ clip: String(clip.name), from: round(was), to: round(dur) });
     }
@@ -167,14 +169,22 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
   // Sum of a property's key values (any key moved by hand changes it).
   function keySum(pr, ks) { var t = 0; for (var i = 0; i < ks.length; i++) t += Number(pr.getValueAtKey(ks[i])); return t; }
   // True when the clip's Motion keys are still the ones Zoom wrote: Scale (and Position) keyed,
-  // same number of keys, same Scale values. Records from before 1 Dec 2026 have no
-  // fingerprint and count as not ours (safer to stop stretching than to overwrite Lee's keys).
+  // same number of keys, same Scale values.
   function stillOurs(clip, b) {
     var sk = b.applied && b.applied.sk, mo = motionOf(clip);
-    if (!sk || !mo) return false;
+    if (!mo) return false;
     var sc = prop(mo, ["Scale"]), po = prop(mo, ["Position"]);
     if (!sc || !sc.isTimeVarying()) return false;
     var ks = sc.getKeys(), n = ks ? ks.length : 0;
+    // Zoomed before the fingerprint existed (before 1 Dec 2026 14:30): the keys Zoom would have
+    // written for that length (count, first and last Scale) must still be there.
+    if (!sk) {
+      if (!b.set || !(b.scale > 0)) return false;
+      var plan = Z.keys(Z.norm(b.set), b.applied.dur, fps, W, H, 240, b.rot || 0, 0, 0).keys;
+      if (n !== plan.length || n < 2) return false;
+      return Math.abs(Number(sc.getValueAtKey(ks[0])) - b.scale * plan[0].scale / 100) < 0.05 &&
+        Math.abs(Number(sc.getValueAtKey(ks[n - 1])) - b.scale * plan[n - 1].scale / 100) < 0.05;
+    }
     if (n !== sk.n || n < 2) return false;
     if (typeof sk.sum !== "number" || Math.abs(keySum(sc, ks) - sk.sum) > 0.01 * n) return false;
     if (sk.pn) {
