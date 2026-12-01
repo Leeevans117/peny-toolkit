@@ -12,6 +12,10 @@
  *   keep     edge cover: scale the start/end positions down so the frame edge never shows
  *   curve    CSS cubic-bezier [x1, y1, x2, y2]
  *
+ * Picture size (pw, ph): the clip's picture at its own Motion size, in frame pixels (a 9:16
+ * shot filled to the width of a 16:9 frame is taller than the frame). Leaving it out means the
+ * picture is exactly the frame (the old assumption).
+ *
  * Model: the picture point under the anchor stays put while the size and rotation change
  * (relative to the moment the picture is smallest); the start -> end position then moves the
  * view on top of that. Edge cover shrinks the start/end positions by one factor for the whole
@@ -74,13 +78,13 @@
   };
 
   // True when the picture covers the whole frame (all four corners inside it).
-  M.covers = function (st, W, H, baseRot) {
+  M.covers = function (st, W, H, baseRot, pw, ph) {
     var th = -((st.rot + (baseRot || 0)) * Math.PI / 180), cs = Math.cos(th), sn = Math.sin(th);
-    var hw = W / 2, hh = H / 2, eps = 1e-6 * (W + H);
+    var hw = W / 2, hh = H / 2, pw2 = (pw || W) / 2, ph2 = (ph || H) / 2, eps = 1e-6 * (W + H);
     for (var i = 0; i < 4; i++) {
       var qx = (i & 1 ? hw : -hw) - st.cx, qy = (i & 2 ? hh : -hh) - st.cy;
       var lx = (qx * cs - qy * sn) / st.k, ly = (qx * sn + qy * cs) / st.k;
-      if (Math.abs(lx) > hw + eps || Math.abs(ly) > hh + eps) return false;
+      if (Math.abs(lx) > pw2 + eps || Math.abs(ly) > ph2 + eps) return false;
     }
     return true;
   };
@@ -88,15 +92,15 @@
   // Edge cover: the largest factor (0..1) for the start/end positions that keeps the frame
   // covered all through the move. edge = true when the edge shows even with no movement
   // (size too small for the anchor or rotation).
-  M.fit = function (p, W, H, baseRot) {
+  M.fit = function (p, W, H, baseRot, pw, ph) {
     var f = 1, edge = false;
     if (!p.keep) return { fit: 1, edge: false };
     for (var g = 0; g <= 100; g++) {
       var e = M.ease(p.curve, g / 100);
-      if (!M.covers(M.state(p, e, 0, W, H), W, H, baseRot)) { edge = true; continue; }
-      if (M.covers(M.state(p, e, f, W, H), W, H, baseRot)) continue;
+      if (!M.covers(M.state(p, e, 0, W, H), W, H, baseRot, pw, ph)) { edge = true; continue; }
+      if (M.covers(M.state(p, e, f, W, H), W, H, baseRot, pw, ph)) continue;
       var lo = 0, hi = f;
-      for (var j = 0; j < 24; j++) { var mid = (lo + hi) / 2; if (M.covers(M.state(p, e, mid, W, H), W, H, baseRot)) lo = mid; else hi = mid; }
+      for (var j = 0; j < 24; j++) { var mid = (lo + hi) / 2; if (M.covers(M.state(p, e, mid, W, H), W, H, baseRot, pw, ph)) lo = mid; else hi = mid; }
       f = lo;
     }
     return { fit: f, edge: edge };
@@ -106,7 +110,7 @@
   // during the move up to maxKeys (else evenly spaced), plus one at the start, at each end of
   // the move and at the clip's end. Each: f (frame), t (seconds), scale (% of clip's own size),
   // px, py (offset in fractions of the frame, added to the clip's own Position), rot (degrees).
-  M.keys = function (p, dur, fps, W, H, maxKeys, baseRot) {
+  M.keys = function (p, dur, fps, W, H, maxKeys, baseRot, pw, ph) {
     fps = fps || 25;
     var frames = Math.max(1, Math.round(dur * fps)), w = M.window(p, dur, fps);
     var fa = Math.max(0, Math.min(frames, Math.round(w.a * fps))), fb = Math.max(fa, Math.min(frames, Math.round(w.b * fps)));
@@ -114,7 +118,7 @@
     var list = [0], fr;
     for (fr = fa; fr < fb; fr += stride) list.push(fr);
     list.push(fb); list.push(frames);
-    var fit = M.fit(p, W, H, baseRot), out = [], last = -1;
+    var fit = M.fit(p, W, H, baseRot, pw, ph), out = [], last = -1;
     list.sort(function (x, y) { return x - y; });
     for (var i = 0; i < list.length; i++) {
       fr = list[i];
@@ -125,6 +129,22 @@
       out.push({ f: fr, t: fr / fps, scale: st.k * 100, px: st.cx / W, py: st.cy / H, rot: st.rot });
     }
     return { keys: out, fit: fit.fit, edge: fit.edge, limited: fit.fit < 0.999 };
+  };
+
+  // Where the frame sits on the picture at eased progress e (for the panel's framing boxes):
+  // centre x, y and size w x h in the picture's own pixels at size 1 (0, 0 = picture centre),
+  // rot = picture rotation in degrees (the box is turned the other way).
+  M.view = function (p, e, fit, W, H) {
+    var st = M.state(p, e, fit, W, H), th = -st.rot * Math.PI / 180, cs = Math.cos(th), sn = Math.sin(th);
+    var x = -st.cx, y = -st.cy;
+    return { x: (x * cs - y * sn) / st.k, y: (x * sn + y * cs) / st.k, w: W / st.k, h: H / st.k, rot: st.rot, k: st.k };
+  };
+  // The start (end = false) or end position that puts the frame's centre at (x, y) on the
+  // picture (picture pixels at size 1), with the anchor at the centre: [across %, up/down %].
+  M.placeAt = function (p, end, x, y, W, H) {
+    var s = end ? p.s1 : p.s0, rot = end ? p.r1 : p.r0, k = s / 100;
+    var th = rot * Math.PI / 180, cs = Math.cos(th), sn = Math.sin(th), lx = x * k, ly = y * k;
+    return [(lx * cs - ly * sn) / W * 100, (lx * sn + ly * cs) / H * 100];
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = M;

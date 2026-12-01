@@ -27,6 +27,11 @@
  * 3x3 grid, sliders, or click the preview), Start and End position (a pan goes from one to the
  * other), Rotation start/end, Hold at start/end (seconds still before / after the move), and
  * "All defaults". The maths is zoommath.js, shared with premiere.jsx.
+ * Framing (Lee, 1 Dec 2026): the preview shows the whole picture at its real shape (a 9:16 shot
+ * stays tall) with a green Start box and an orange End box: drag a box to move where the move
+ * starts or ends, drag its corner (or scroll on it) to resize it, double-click it to centre it.
+ * Dragging sets Start/End size and position and puts the anchor back to the centre. The blue
+ * box plays the move. The picture's size comes from premiere.jsx (source frame size x Motion).
  * Stretch with the clip: Premiere scripting has no trim or drag event, so every 1.5 s (only
  * while a clip zoomed here is on record) the panel asks premiere.jsx to re-key any zoomed clip
  * on the active sequence whose length or In point changed. */
@@ -69,11 +74,11 @@ var GROUPS = [
     { key: "s0", label: "Start size", unit: "%", min: 50, max: 300, step: 1 },
     { key: "s1", label: "End size", unit: "%", min: 50, max: 300, step: 1 }] },
   { cap: "Position", hint: "a pan goes from start to end · % of frame", sliders: [
-    { key: "sx", label: "Start across", unit: "%", min: -30, max: 30, step: 0.5 },
-    { key: "sy", label: "Start up/down", unit: "%", min: -30, max: 30, step: 0.5 },
-    { key: "dx", label: "End across", unit: "%", min: -30, max: 30, step: 0.5 },
-    { key: "dy", label: "End up/down", unit: "%", min: -30, max: 30, step: 0.5 }] },
-  { cap: "Anchor", hint: "where the zoom pushes into · or click the preview", anchor: true, sliders: [
+    { key: "sx", label: "Start across", unit: "%", min: -300, max: 300, step: 0.5 },
+    { key: "sy", label: "Start up/down", unit: "%", min: -300, max: 300, step: 0.5 },
+    { key: "dx", label: "End across", unit: "%", min: -300, max: 300, step: 0.5 },
+    { key: "dy", label: "End up/down", unit: "%", min: -300, max: 300, step: 0.5 }] },
+  { cap: "Anchor", hint: "where the zoom pushes into", anchor: true, sliders: [
     { key: "ax", label: "Anchor across", unit: "%", min: -50, max: 50, step: 1 },
     { key: "ay", label: "Anchor up/down", unit: "%", min: -50, max: 50, step: 1 }] },
   { cap: "Rotation", hint: "turns around the anchor · + = clockwise", sliders: [
@@ -212,13 +217,13 @@ module.exports = function (api) {
       "@media (max-width: 440px) { .pz .curve { grid-template-columns: 1fr; } }" +
       ".pz canvas.cv { width: 100%; height: auto; aspect-ratio: 1; border: 1px solid var(--line); border-radius: 10px; cursor: grab; touch-action: none; display: block; }" +
       ".pz canvas.cv.grab { cursor: grabbing; }" +
-      ".pz canvas.pv { width: 100%; height: auto; aspect-ratio: 16 / 10; border-radius: 8px; display: block; }" +
+      ".pz canvas.pv { width: 100%; height: auto; aspect-ratio: 16 / 10; max-height: 70vh; border-radius: 8px; display: block; touch-action: none; }" +
       ".pz .bez { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }" +
       ".pz .bez label { display: flex; flex-direction: column; gap: 2px; font-size: 10px; color: var(--faint); }" +
       ".pz .agrid { display: grid; grid-template-columns: repeat(3, 22px); grid-template-rows: repeat(3, 14px); gap: 4px; }" +
       ".pz .agrid button { padding: 0; border-radius: 3px; border: 1px solid var(--line); background: transparent; cursor: pointer; }" +
       ".pz .agrid button.on { background: var(--accent); border-color: var(--accent); }" +
-      ".pz canvas.pv { cursor: crosshair; }" +
+      ".pz canvas.pv { cursor: default; } .pz canvas.pv.move { cursor: move; } .pz canvas.pv.size { cursor: nwse-resize; }" +
       ".pz .keep { display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs, 11px); color: var(--dim); cursor: pointer; }";
     document.head.appendChild(s);
   }
@@ -273,6 +278,8 @@ module.exports = function (api) {
     ui.liveNote.textContent = st.live ? "Live · on" : "Live off: press Apply to update the clips";
     w.appendChild(ui.liveNote);
 
+    w.appendChild(capRow("Framing", "drag Start / End · corner or scroll to resize · double-click to centre"));
+    ui.pv = el("canvas", "pv"); w.appendChild(ui.pv);
     w.appendChild(capRow("Speed curve", "drag the blue dots · double-click to reset"));
     var eases = el("div", "chips");
     EASES.forEach(function (ez) {
@@ -286,7 +293,6 @@ module.exports = function (api) {
     ui.cv = el("canvas", "cv"); ui.cv.title = "Drag the blue dots to shape the speed. Double-click to reset.";
     box.appendChild(ui.cv);
     var side = el("div");
-    ui.pv = el("canvas", "pv"); side.appendChild(ui.pv);
     ui.fpsNote = el("div", "cap"); ui.fpsNote.style.color = "var(--warn, #f5a623)"; ui.fpsNote.style.marginTop = "6px";
     ui.fpsNote.textContent = media.fpsNote || ""; ui.fpsNote.style.display = media.fpsNote ? "" : "none";
     side.appendChild(ui.fpsNote);
@@ -306,15 +312,7 @@ module.exports = function (api) {
     root.appendChild(w);
 
     wireCurve();
-    ui.pv.title = "Click to put the anchor (the point the zoom pushes into) there";
-    ui.pv.addEventListener("click", function (ev) {
-      var r = ui.pv.getBoundingClientRect(), b = media.frameBox; if (!b || !r.width) return;
-      var u = ((ev.clientX - r.left) / r.width - b.x) / b.w, v = ((ev.clientY - r.top) / r.height - b.y) / b.h;
-      cancelAnimationFrame(tween); clearTimeout(glideTimer);
-      st.ax = Math.round(Math.max(-50, Math.min(50, (u - 0.5) * 100)));
-      st.ay = Math.round(Math.max(-50, Math.min(50, (v - 0.5) * 100)));
-      save(); refresh();
-    });
+    wireFraming();
     // Canvases follow the card's width at any panel size, including when the view first opens
     // (it is hidden, so 0 wide, when mounted).
     if (window.PenyZoomRO) window.PenyZoomRO.disconnect();
@@ -459,7 +457,7 @@ module.exports = function (api) {
       if (!r || !r.ok) return;
       var d = r.details || {};
       media.w = d.w || 1920; media.h = d.h || 1080;
-      if (!d.clip) { media.key = ""; media.img = null; media.name = ""; media.note = "No clip selected: showing a sample"; return; }
+      if (!d.clip) { media.key = ""; media.img = null; media.name = ""; media.pic = null; media.note = "No clip selected: showing a sample"; return; }
       var c = d.clip;
       // The clip's first frame (27 Nov 2026): Premiere's scripting cannot see a frame hold (it
       // reports normal speed), and in a hold only the first frame is the right one.
@@ -484,7 +482,7 @@ module.exports = function (api) {
           liveNote("Loaded this clip's zoom settings");
         }
       }
-      media.dur = d.clip.dur; media.fps = d.fps || 25; media.name = d.clip.name + (d.count > 1 ? " +" + (d.count - 1) : "") + (d.clip.under ? " (under playhead)" : "");
+      media.dur = d.clip.dur; media.fps = d.fps || 25; media.pic = d.clip.pic || null; media.name = d.clip.name + (d.count > 1 ? " +" + (d.count - 1) : "") + (d.clip.under ? " (under playhead)" : "");
       if (key === media.key) return;
       media.key = key; if (!media.img) media.note = "Loading frame…";
       frameFor(d.clip, function (file) {
@@ -572,6 +570,42 @@ module.exports = function (api) {
     }
     return best.map(function (v) { return Math.round(v * 1000) / 1000; });
   }
+  // ---- Framing preview ----
+  // The whole picture (pic.w x pic.h sequence pixels at the clip's own size; the frame's size when
+  // unknown) fitted into the canvas, the Start / End boxes on it, and the blue box playing the move.
+  function picDims() { return media.pic && media.pic.w > 0 ? { w: media.pic.w, h: media.pic.h, known: true } : { w: media.w, h: media.h, known: false }; }
+  var fr = { geo: null, drag: null, hover: null };
+  // Canvas shape follows the picture (tall for 9:16), within limits.
+  function shapeCanvas() {
+    var pd = picDims(), ar = Math.max(0.6, Math.min(1.9, (pd.w * 1.1) / (pd.h * 1.1 + pd.h * 0.18)));
+    var want = ar.toFixed(3);
+    if (ui.pv.dataset.ar !== want) { ui.pv.dataset.ar = want; ui.pv.style.aspectRatio = want; sizeCanvases(); }
+  }
+  function geometry() {
+    var pv = ui.pv, W = pv.width, H = pv.height, pd = picDims();
+    var barH = H * 0.13, room = { w: W * 0.94, h: (H - barH) * 0.94 };
+    var q = Math.min(room.w / pd.w, room.h / pd.h);
+    return { W: W, H: H, q: q, cx: W / 2, cy: (H - barH) / 2, pw: pd.w, ph: pd.h, barTop: H - barH };
+  }
+  function fitNow(pz) {
+    var pd = picDims(), key = JSON.stringify(pz) + media.w + "x" + media.h + "|" + pd.w + "x" + pd.h;
+    if (media.fitKey !== key) { media.fitKey = key; media.fit = Z.fit(pz, media.w, media.h, 0, pd.w, pd.h); }
+    return media.fit.fit;
+  }
+  // A box (Z.view) in canvas pixels: centre, half sizes, rotation.
+  function boxPx(gm, v) { return { x: gm.cx + v.x * gm.q, y: gm.cy + v.y * gm.q, hw: v.w * gm.q / 2, hh: v.h * gm.q / 2, rot: -v.rot * Math.PI / 180 }; }
+  function drawBox(g, b, col, lw, dash, label) {
+    g.save(); g.translate(b.x, b.y); g.rotate(b.rot);
+    g.strokeStyle = col; g.lineWidth = lw; g.setLineDash(dash || []);
+    g.strokeRect(-b.hw, -b.hh, b.hw * 2, b.hh * 2); g.setLineDash([]);
+    if (label) {
+      var fs = Math.max(10, Math.round(fr.geo.H / 26)), hs = Math.max(5, fs * 0.45);
+      g.fillStyle = col; g.fillRect(b.hw - hs, b.hh - hs, hs * 2, hs * 2); // resize corner
+      g.font = "600 " + fs + "px -apple-system, sans-serif"; g.textBaseline = "top"; g.textAlign = "left";
+      g.fillText(label, -b.hw + fs * 0.35, -b.hh + fs * 0.3);
+    }
+    g.restore();
+  }
   function animate() {
     cancelAnimationFrame(raf);
     var t0 = performance.now(), HOLD = 700;
@@ -579,64 +613,153 @@ module.exports = function (api) {
     function frame(now) {
       var pv = ui && ui.pv;
       if (!pv || !document.body.contains(pv)) return;
+      shapeCanvas();
       if (pv.width) {
         var LEN = Math.max(1200, Math.min(10000, media.dur * 1000));
+        if (fr.drag) t0 = now; // hold the move while a box is dragged
         var tt = (now - t0) % (LEN + HOLD), tc = Math.min(1, tt / LEN) * media.dur;
         var u = tc / Math.max(0.001, media.dur), pz = Z.norm(st), e = ease(pz.curve, Z.progress(pz, tc, media.dur, media.fps || 25));
-        var g = pv.getContext("2d"), W = pv.width, H = pv.height, acc = color("--accent", "#0a84ff");
-        var ar = media.w / media.h, fw = W * 0.62, fh = fw / ar;
-        if (fh > H * 0.62) { fh = H * 0.62; fw = fh * ar; }
-        var fx = (W - fw) / 2, fy = (H - fh) / 2 - H * 0.04;
-        // Same maths as the keyframes (zoommath.js), in the frame's own pixels, then fitted here.
-        if (!media.fitKey || media.fitKey !== JSON.stringify(pz) + media.w + "x" + media.h) { media.fitKey = JSON.stringify(pz) + media.w + "x" + media.h; media.fit = Z.fit(pz, media.w, media.h); }
-        var zs = Z.state(pz, e, media.fit.fit, media.w, media.h), sc = fw / media.w;
+        var g = pv.getContext("2d"), gm = geometry(), W = gm.W, H = gm.H, acc = color("--accent", "#0a84ff");
+        fr.geo = gm;
+        var fit = fitNow(pz), FW = media.w, FH = media.h;
+        var vS = Z.view(pz, 0, fit, FW, FH), vE = Z.view(pz, 1, fit, FW, FH), vN = Z.view(pz, fr.drag ? (fr.drag.end ? 1 : 0) : e, fit, FW, FH);
+        fr.boxes = { start: boxPx(gm, vS), end: boxPx(gm, vE) };
         g.clearRect(0, 0, W, H);
-        var s = zs.k, pw = fw * s, ph = fh * s;
-        g.save();
-        g.translate(fx + fw / 2 + zs.cx * sc, fy + fh / 2 + zs.cy * sc);
-        g.rotate(zs.rot * Math.PI / 180);
-        var px = -pw / 2, py = -ph / 2;
-        if (media.img) {
-          // Cover-fit the picture to the frame's shape (as Premiere's Set to Frame Size + fill).
-          var iw = media.img.naturalWidth, ih = media.img.naturalHeight, sw = iw, sh = ih, sx = 0, sy = 0;
-          if (iw / ih > ar) { sw = ih * ar; sx = (iw - sw) / 2; } else { sh = iw / ar; sy = (ih - sh) / 2; }
-          g.drawImage(media.img, sx, sy, sw, sh, px, py, pw, ph);
-        } else {
+        var px = gm.cx - gm.pw * gm.q / 2, py = gm.cy - gm.ph * gm.q / 2, pw = gm.pw * gm.q, ph = gm.ph * gm.q;
+        if (media.img && picDims().known) g.drawImage(media.img, px, py, pw, ph);
+        else if (media.img) {
+          // Size unknown: crop the picture to the frame's shape (the old preview).
+          var iw = media.img.naturalWidth, ih = media.img.naturalHeight, ar0 = pw / ph, sw = iw, sh = ih, sx0 = 0, sy0 = 0;
+          if (iw / ih > ar0) { sw = ih * ar0; sx0 = (iw - sw) / 2; } else { sh = iw / ar0; sy0 = (ih - sh) / 2; }
+          g.drawImage(media.img, sx0, sy0, sw, sh, px, py, pw, ph);
+        }
+        else {
           var grad = g.createLinearGradient(px, py, px + pw, py + ph);
           grad.addColorStop(0, "#3a4a5e"); grad.addColorStop(1, "#7a6248");
           g.fillStyle = grad; g.fillRect(px, py, pw, ph);
           g.strokeStyle = "rgba(255,255,255,0.3)"; g.lineWidth = Math.max(1, W / 220);
           for (var i = 1; i < 3; i++) { g.beginPath(); g.moveTo(px + pw * i / 3, py); g.lineTo(px + pw * i / 3, py + ph); g.moveTo(px, py + ph * i / 3); g.lineTo(px + pw, py + ph * i / 3); g.stroke(); }
         }
-        g.restore();
-        g.fillStyle = "rgba(0,0,0,0.6)";
-        g.fillRect(0, 0, W, fy); g.fillRect(0, fy + fh, W, H - fy - fh); g.fillRect(0, fy, fx, fh); g.fillRect(fx + fw, fy, W - fx - fw, fh);
-        g.strokeStyle = acc; g.lineWidth = Math.max(1.5, W / 160); g.strokeRect(fx, fy, fw, fh);
-        // The anchor: a small cross where the zoom pushes into (click the preview to move it).
-        var axp = fx + fw / 2 + st.ax / 100 * fw, ayp = fy + fh / 2 + st.ay / 100 * fh, ar2 = Math.max(4, W / 40);
-        g.strokeStyle = "#fff"; g.lineWidth = Math.max(1, W / 260);
-        g.beginPath(); g.moveTo(axp - ar2, ayp); g.lineTo(axp + ar2, ayp); g.moveTo(axp, ayp - ar2); g.lineTo(axp, ayp + ar2); g.stroke();
-        g.beginPath(); g.arc(axp, ayp, ar2 * 0.55, 0, Math.PI * 2); g.stroke();
-        media.frameBox = { x: fx / W, y: fy / H, w: fw / W, h: fh / H };
-        // Time bar: where the move is in the clip, with the speed curve's shape faintly behind it.
-        var bh = Math.max(3, H / 70), by = fy + fh + H * 0.06;
-        g.fillStyle = "rgba(255,255,255,0.14)"; g.fillRect(fx, by, fw, bh);
-        g.fillStyle = acc; g.fillRect(fx, by, fw * u, bh);
-        g.beginPath(); g.arc(fx + fw * u, by + bh / 2, bh * 1.3, 0, Math.PI * 2); g.fill();
-        // Time on the right, the clip name in whatever room is left (cut with an ellipsis).
-        var fs1 = Math.round(H / 15), ty = by + bh * 2.2;
+        // Dim everything outside the frame as it is now (the blue box).
+        var bN = boxPx(gm, vN);
+        g.save(); g.fillStyle = "rgba(0,0,0,0.55)"; g.beginPath(); g.rect(0, 0, W, gm.barTop);
+        g.translate(bN.x, bN.y); g.rotate(bN.rot); g.rect(bN.hw, -bN.hh, -bN.hw * 2, bN.hh * 2); g.fill("evenodd"); g.restore();
+        var lw = Math.max(1.5, W / 220);
+        drawBox(g, fr.boxes.start, "#34c759", lw * (fr.hover === "start" || (fr.drag && !fr.drag.end) ? 1.8 : 1), [lw * 4, lw * 3], "Start");
+        drawBox(g, fr.boxes.end, "#ff9f0a", lw * (fr.hover === "end" || (fr.drag && fr.drag.end) ? 1.8 : 1), [lw * 4, lw * 3], "End");
+        drawBox(g, bN, acc, lw * 1.4, null, null);
+        // The anchor when it is not the centre: a small cross on the frame as it is now.
+        if (st.ax || st.ay) {
+          var ar2 = Math.max(4, W / 50);
+          g.save(); g.translate(bN.x, bN.y); g.rotate(bN.rot);
+          var axp = st.ax / 100 * bN.hw * 2, ayp = st.ay / 100 * bN.hh * 2;
+          g.strokeStyle = "#fff"; g.lineWidth = Math.max(1, W / 300);
+          g.beginPath(); g.moveTo(axp - ar2, ayp); g.lineTo(axp + ar2, ayp); g.moveTo(axp, ayp - ar2); g.lineTo(axp, ayp + ar2); g.stroke();
+          g.restore();
+        }
+        // Time bar and labels under the picture.
+        var bx = W * 0.04, bw = W * 0.92, bh = Math.max(3, H / 90), by = gm.barTop + (H - gm.barTop) * 0.25;
+        g.fillStyle = "rgba(255,255,255,0.14)"; g.fillRect(bx, by, bw, bh);
+        g.fillStyle = acc; g.fillRect(bx, by, bw * u, bh);
+        g.beginPath(); g.arc(bx + bw * u, by + bh / 2, bh * 1.3, 0, Math.PI * 2); g.fill();
+        var fs1 = Math.max(10, Math.round((H - gm.barTop) * 0.32)), ty = by + bh * 2.4;
         g.textBaseline = "top"; g.textAlign = "right"; g.font = fs1 + "px ui-monospace, Menlo, monospace";
         var tlabel = (u * media.dur).toFixed(1) + " / " + media.dur.toFixed(1) + " s";
-        g.fillStyle = color("--dim", "#aaa"); g.fillText(tlabel, fx + fw, ty);
-        var room2 = fw - g.measureText(tlabel).width - fs1;
+        g.fillStyle = color("--dim", "#aaa"); g.fillText(tlabel, bx + bw, ty);
+        var room2 = bw - g.measureText(tlabel).width - fs1;
         g.textAlign = "left"; g.font = fs1 + "px -apple-system, sans-serif";
-        var full = media.note || media.name || "Sample", label = full;
-        while (label.length > 1 && g.measureText(label + "\u2026").width > room2) label = label.slice(0, -1);
-        g.fillText(label === full ? full : label + "\u2026", fx, ty);
+        var full = media.note || (media.name ? media.name + (picDims().known ? "" : " · picture size unknown, shown as the frame") : "Sample"), label = full;
+        while (label.length > 1 && g.measureText(label + "…").width > room2) label = label.slice(0, -1);
+        g.fillText(label === full ? full : label + "…", bx, ty);
       }
       raf = requestAnimationFrame(frame);
     }
     raf = requestAnimationFrame(frame);
+  }
+  // Drag the Start / End boxes: inside = move, the filled corner = resize, wheel = resize,
+  // double-click = centre. Smallest box under the mouse wins (a push has one box inside the other).
+  function wireFraming() {
+    var pv = ui.pv;
+    function pt(ev) { var r = pv.getBoundingClientRect(); return [(ev.clientX - r.left) * pv.width / r.width, (ev.clientY - r.top) * pv.height / r.height]; }
+    function local(b, p) { var dx = p[0] - b.x, dy = p[1] - b.y, c = Math.cos(-b.rot), s2 = Math.sin(-b.rot); return [dx * c - dy * s2, dx * s2 + dy * c]; }
+    function hit(p) {
+      if (!fr.boxes || !fr.geo) return null;
+      var fs = Math.max(10, Math.round(fr.geo.H / 26)), hs = Math.max(8, fs * 0.8), best = null;
+      ["start", "end"].forEach(function (k) {
+        var b = fr.boxes[k], l = local(b, p), area = b.hw * b.hh;
+        var corner = Math.abs(l[0] - b.hw) < hs && Math.abs(l[1] - b.hh) < hs;
+        var inside = Math.abs(l[0]) <= b.hw && Math.abs(l[1]) <= b.hh;
+        if ((corner || inside) && (!best || (corner && !best.corner) || (corner === best.corner && area < best.area))) best = { key: k, end: k === "end", corner: corner, area: area };
+      });
+      return best;
+    }
+    // Picture pixels (size 1) of a canvas point.
+    function toPic(p) { var gm = fr.geo; return [(p[0] - gm.cx) / gm.q, (p[1] - gm.cy) / gm.q]; }
+    // Put the start or end frame's centre at (x, y) picture pixels with size s (%).
+    function place(end, x, y, s) {
+      var pd = picDims(), FW = media.w, FH = media.h, k = s / 100;
+      // Keep the frame on the picture: size no smaller than the picture allows (when edge cover
+      // is on) and the centre inside the room that is left.
+      if (st.keep !== false) {
+        var kmin = Math.max(FW / pd.w, FH / pd.h);
+        if (k < kmin) { k = kmin; s = Math.ceil(kmin * 1000) / 10; k = s / 100; }
+        var rx = Math.max(0, (pd.w - FW / k) / 2), ry = Math.max(0, (pd.h - FH / k) / 2);
+        x = Math.max(-rx, Math.min(rx, x)); y = Math.max(-ry, Math.min(ry, y));
+      }
+      s = Math.round(Math.max(50, Math.min(300, s)) * 10) / 10;
+      st.ax = 0; st.ay = 0;
+      if (end) st.s1 = s; else st.s0 = s;
+      var pos = Z.placeAt(Z.norm(st), end, x, y, FW, FH);
+      pos = pos.map(function (v) { return Math.max(-300, Math.min(300, Math.round(v * 10) / 10)); });
+      if (end) { st.dx = pos[0]; st.dy = pos[1]; } else { st.sx = pos[0]; st.sy = pos[1]; }
+    }
+    function viewOf(end) { var pz = Z.norm(st); return Z.view(pz, end ? 1 : 0, 1, media.w, media.h); }
+    pv.addEventListener("mousedown", function (ev) {
+      if (ev.button !== 0) return;
+      var p = pt(ev), h = hit(p); if (!h) return;
+      ev.preventDefault();
+      cancelAnimationFrame(tween); clearTimeout(glideTimer);
+      var v = viewOf(h.end), pc = toPic(p);
+      fr.drag = { end: h.end, corner: h.corner, startPic: pc, v: v };
+      if (st.ax || st.ay) liveNote("Anchor put back to the centre: Start and End now set the framing");
+      document.addEventListener("mousemove", move);
+      document.addEventListener("mouseup", up);
+    });
+    pv.addEventListener("mousemove", function (ev) {
+      if (fr.drag) return;
+      var h = hit(pt(ev));
+      fr.hover = h ? h.key : null;
+      pv.classList.toggle("move", !!h && !h.corner); pv.classList.toggle("size", !!h && h.corner);
+    });
+    pv.addEventListener("mouseleave", function () { if (!fr.drag) { fr.hover = null; pv.classList.remove("move", "size"); } });
+    function move(ev) {
+      var d = fr.drag; if (!d) return;
+      var pc = toPic(pt(ev));
+      if (d.corner) {
+        // Half the new width from the box centre to the mouse (height follows the frame's shape).
+        var hwPic = Math.max(Math.abs(pc[0] - d.v.x), Math.abs(pc[1] - d.v.y) * media.w / media.h);
+        place(d.end, d.v.x, d.v.y, media.w / Math.max(1, hwPic * 2) * 100);
+      } else {
+        place(d.end, d.v.x + pc[0] - d.startPic[0], d.v.y + pc[1] - d.startPic[1], d.end ? st.s1 : st.s0);
+      }
+      refresh(); scheduleLive();
+    }
+    function up() {
+      document.removeEventListener("mousemove", move);
+      document.removeEventListener("mouseup", up);
+      fr.drag = null; save(); refresh();
+    }
+    pv.addEventListener("wheel", function (ev) {
+      var h = hit(pt(ev)); if (!h) return;
+      ev.preventDefault();
+      var v = viewOf(h.end), s0 = h.end ? st.s1 : st.s0;
+      place(h.end, v.x, v.y, s0 * (ev.deltaY < 0 ? 1.02 : 1 / 1.02));
+      save(); refresh();
+    }, { passive: false });
+    pv.addEventListener("dblclick", function (ev) {
+      var h = hit(pt(ev)); if (!h) return;
+      place(h.end, 0, 0, h.end ? st.s1 : st.s0); save(); refresh();
+    });
   }
 
   return {

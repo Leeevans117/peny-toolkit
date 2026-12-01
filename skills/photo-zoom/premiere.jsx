@@ -104,7 +104,10 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
 
       neutralTransforms(clip); // an earlier Transform zoom would double up
       var inS = clip.inPoint.seconds, dur = clip.end.seconds - clip.start.seconds;
-      var plan = Z.keys(p, dur, fps, W, H, draft ? 24 : 240, base.rot);
+      // The picture's real size at the clip's own Motion size (a 9:16 shot is taller than a 16:9
+      // frame), so edge cover and pans use the whole picture; unknown size = the frame.
+      var pic = picSize(clip, base.scale);
+      var plan = Z.keys(p, dur, fps, W, H, draft ? 24 : 240, base.rot, pic ? pic.w : 0, pic ? pic.h : 0);
       var ks0 = plan.keys[0];
       reset(mScale, base.scale * ks0.scale / 100); reset(mPos, [base.x + ks0.px, base.y + ks0.py]);
       if (useRot) reset(mRot, base.rot + ks0.rot);
@@ -263,6 +266,35 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
     for (var k2 = 0; k2 <= N; k2++) samples.push(useScale ? (sv[k2] - sA) / span : ((Math.abs(dX) >= Math.abs(dY) ? pv[k2][0] : pv[k2][1])) / span);
     return { s0: round(sA), s1: round(sB), dx: round(dX), dy: round(dY), samples: samples };
   }
+  // Frame size of the clip's source (same reader as Magic Nest, QA-tested 27 Nov 2026): a nested
+  // sequence's own size, else the file's Intrinsic VideoInfo ("1080 x 1920 (1.0)"), which is the
+  // original media, not a proxy. Times the Motion scale = the picture's size in sequence pixels.
+  // Assumes Scale to Frame Size is off (Lee scales by hand); unverified with it on.
+  function sourceSize(item) {
+    var pi = item.projectItem;
+    if (!pi) return null;
+    try {
+      if (pi.isSequence && pi.isSequence()) {
+        var l = T.sequenceList();
+        for (var s2 = 0; s2 < l.length; s2++) if (l[s2].projectItem && String(l[s2].projectItem.nodeId) === String(pi.nodeId)) {
+          var st = l[s2].getSettings();
+          return { w: Number(st.videoFrameWidth), h: Number(st.videoFrameHeight), par: 1 };
+        }
+      }
+    } catch (eS) {}
+    var md = "";
+    try { md = String(pi.getProjectMetadata()); } catch (eM2) { return null; }
+    var mm = /Intrinsic\.VideoInfo>([^<]*)</.exec(md);
+    if (!mm) return null;
+    var m2 = /(\d+)\s*x\s*(\d+)(?:\s*\(([\d.]+)\))?/.exec(mm[1]);
+    if (!m2) return null;
+    return { w: parseInt(m2[1], 10), h: parseInt(m2[2], 10), par: m2[3] ? Number(m2[3]) || 1 : 1 };
+  }
+  function picSize(item, scale) {
+    var sz = sourceSize(item);
+    if (!sz || !(sz.w > 0) || !(sz.h > 0) || !(scale > 0)) return null;
+    return { w: sz.w * sz.par * scale / 100, h: sz.h * scale / 100, srcW: sz.w, srcH: sz.h };
+  }
   function motionOf(item) {
     var cs = item.components;
     for (var j = 0; j < cs.numItems; j++) if (String(cs[j].matchName) === "AE.ADBE Motion") return cs[j];
@@ -311,7 +343,15 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
         if (bb && bb.set) saved = bb.set;
         else measured = measure(c0, bb);
       }
-      out.clip = { saved: saved, measured: measured, id: String(c0.nodeId), name: String(c0.name), path: path, proxy: proxy, inS: c0.inPoint.seconds, start: c0.start.seconds, dur: c0.end.seconds - c0.start.seconds, cti: cti, speed: speed, fps: cfps, under: under };
+      // The picture's size in sequence pixels at the clip's own Motion size (remembered base, else
+      // its Motion Scale now when not keyed), for the panel's framing boxes.
+      var pic = null;
+      try {
+        var bb2 = loadBases()[baseKey(c0)], mo4 = motionOf(c0), sc4 = mo4 ? prop(mo4, ["Scale"]) : null;
+        var bscale = bb2 && bb2.scale ? bb2.scale : (sc4 && !sc4.isTimeVarying() ? Number(sc4.getValue()) : 0);
+        pic = picSize(c0, bscale);
+      } catch (ePic) {}
+      out.clip = { pic: pic, saved: saved, measured: measured, id: String(c0.nodeId), name: String(c0.name), path: path, proxy: proxy, inS: c0.inPoint.seconds, start: c0.start.seconds, dur: c0.end.seconds - c0.start.seconds, cti: cti, speed: speed, fps: cfps, under: under };
     }
     return T.ok(clips.length ? String(clips.length) + " selected" : "nothing selected", out);
   }
