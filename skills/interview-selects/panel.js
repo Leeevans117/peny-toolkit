@@ -268,6 +268,9 @@ module.exports = function (api) {
     });
   }
 
+  // What a Premiere step said, without the full stop: summary when it worked, error when not.
+  function said(r) { return String((r && (r.summary || r.error)) || "Premiere gave no reply for this step").replace(/\.$/, ""); }
+
   function writeCsv(file, answers) {
     function q(s) { return '"' + String(s).replace(/"/g, '""') + '"'; }
     fs.writeFileSync(file, "start,end,topic,outline\n" + answers.map(function (a) { return [fmt(a.start), fmt(a.end), q(a.topic), q(a.outline)].join(","); }).join("\n") + "\n");
@@ -291,7 +294,7 @@ module.exports = function (api) {
     return api.evalSkill({ action: "scan", track: params.track || "", sequenceId: params.sequenceId }).then(function (r) {
       if (!r.ok) throw { stop: r.error };
       scan = r.details;
-      var safe = scan.sequence.replace(/[^A-Za-z0-9 _-]+/g, "").replace(/\s+/g, "_").slice(0, 60);
+      var safe = String(scan.sequence || "sequence").replace(/[^A-Za-z0-9 _-]+/g, "").replace(/\s+/g, "_").slice(0, 60);
       dir = path.join(WORK_ROOT, safe + "-" + new Date().toISOString().replace(/[:.]/g, "-"));
       fs.mkdirSync(dir, { recursive: true });
       var pieces = joinPieces(scan.segments);
@@ -357,9 +360,14 @@ module.exports = function (api) {
     }).then(function (o) {
       lap("total");
       var d = o.mark.details || {}, cd = o.cut ? o.cut.details || {} : {};
-      var summary = (o.mark.ok ? "" : "Not all markers went on, so nothing was cut. ") + o.mark.summary.replace(/\.$/, "") + "" +
-        (o.copy.details.made ? " (a new copy; the original is untouched)" : "") +
-        (o.cut ? ". Cut & raise: " + (o.cut.summary || o.cut.error).replace(/\.$/, "") : "") + ". Took " + fmt(times.total) +
+      // A failed step comes back with "error" and no "summary" (T.fail, or "Premiere returned: ..."),
+      // so read whichever is there: o.mark.summary.replace crashed with "Cannot read properties of
+      // undefined (reading 'replace')" and hid the real reason (Lee, 2 Dec 2026, another Mac).
+      var why = (d.failed || []).concat(d.wrong || []).slice(0, 3).map(function (w) { return w && (w.name ? w.name + ": " : "") + (w && (w.problem || w.error) || ""); }).filter(Boolean);
+      var summary = (o.mark.ok ? "" : "Not all markers went on, so nothing was cut. ") + said(o.mark) +
+        (!o.mark.ok && why.length ? " (" + why.join("; ") + ")" : "") +
+        (o.copy.details && o.copy.details.made ? " (a new copy; the original is untouched)" : "") +
+        (o.cut ? ". Cut & raise: " + said(o.cut) : "") + ". Took " + fmt(times.total) +
         " (audio " + times.audio + " s, transcript " + (times.transcribe - times.audio) + " s, answers " + (times.answers - times.transcribe) + " s). List: " + path.join(dir, "answers.csv");
       api.status(summary);
       return { ok: !!(o.mark.ok && o.cut && o.cut.ok), summary: summary, error: summary, details: {
@@ -446,7 +454,7 @@ module.exports = function (api) {
       if (!r.ok) throw { stop: r.error };
       scan = r.details;
       if (scan.sequence.indexOf("No ums") >= 0) throw { stop: "\"" + scan.sequence + "\" is already a \"No ums\" copy. Open the sequence it came from and run again." };
-      var safe = scan.sequence.replace(/[^A-Za-z0-9 _-]+/g, "").replace(/\s+/g, "_").slice(0, 60);
+      var safe = String(scan.sequence || "sequence").replace(/[^A-Za-z0-9 _-]+/g, "").replace(/\s+/g, "_").slice(0, 60);
       dir = path.join(WORK_ROOT, safe + "-ums-" + new Date().toISOString().replace(/[:.]/g, "-"));
       fs.mkdirSync(dir, { recursive: true });
       api.log("Remove ums & uhs: \"" + scan.sequence + "\" " + fmt(scan.duration) + ", " + scan.segments.length + " audio piece(s) on " + scan.tracks.join(", ") + "; removing " + words.join(", ") + ".");
@@ -468,7 +476,7 @@ module.exports = function (api) {
       var csv = path.join(dir, "fillers.csv");
       fs.writeFileSync(csv, rows.join("\n") + "\n");
       var took = Math.round((Date.now() - t0) / 1000);
-      var summary = (u.ok ? "" : "Not all went well. ") + (u.summary || u.error).replace(/\.$/, "") + ". " + found.skipped.length + " more possible fillers left in (too close to a word or not clear). Took " + fmt(took) + ". List: " + csv;
+      var summary = (u.ok ? "" : "Not all went well. ") + said(u) + ". " + found.skipped.length + " more possible fillers left in (too close to a word or not clear). Took " + fmt(took) + ". List: " + csv;
       api.status(summary);
       return { ok: !!u.ok, summary: summary, error: summary, details: { sequence: d.sequence, removed: d.removedCount, removedSeconds: d.removedSeconds, skippedInPremiere: (d.skipped || []).length,
         leftIn: found.skipped.length, candidates: found.candidates, clips: found.clips, crashed: found.crashed.length, durationBefore: d.durationBefore, durationAfter: d.durationAfter,
