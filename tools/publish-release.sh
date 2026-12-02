@@ -43,6 +43,9 @@ PANEL_ONLY=0
 [ $FULL = 0 ] && [ -n "$FP" ] && [ "$(cat "$SHARE/releases/tools.fp" 2>/dev/null)" = "$FP" ] \
   && [ -f "$SHARE/Peny Toolkit Installer/payload/install-toolkit.sh" ] && PANEL_ONLY=1
 echo "Tools fingerprint $FP: $([ $PANEL_ONLY = 1 ] && echo "same as the last full release - panel-only release" || echo "full release")"
+FULLJ="$SHARE/releases/full.json"   # the last full release (never pruned): a Mac whose programs are older takes it first
+PENY_FULL_ZIP="$([ $PANEL_ONLY = 1 ] && plutil -extract zip raw -o - "$FULLJ" 2>/dev/null || true)" \
+PENY_FULL_SHA="$([ $PANEL_ONLY = 1 ] && plutil -extract sha256 raw -o - "$FULLJ" 2>/dev/null || true)" \
 PENY_PANEL_ONLY=$PANEL_ONLY PENY_RELEASES="${PENY_RELEASES:-$SHARE/releases}" "$REPO/tools/build-installer.sh" "$BUILD_DIR"
 
 ZIP="$(plutil -extract zip raw -o - "$BUILD_DIR/version.json")"
@@ -52,7 +55,9 @@ echo "Copying to $SHARE"
 cp "$BUILD_DIR/$ZIP" "$SHARE/releases/$ZIP.part" && mv "$SHARE/releases/$ZIP.part" "$SHARE/releases/$ZIP"
 # version.json last, so a Mac never sees a version whose zip is not complete yet.
 cp "$BUILD_DIR/version.json" "$SHARE/releases/version.json.part" && mv "$SHARE/releases/version.json.part" "$SHARE/releases/version.json"
-ls -t "$SHARE/releases/"Peny-Toolkit-*.zip | tail -n +4 | while read -r old; do rm -f "$old"; done
+[ $PANEL_ONLY = 1 ] || cp "$BUILD_DIR/version.json" "$FULLJ"
+KEEP="$(plutil -extract zip raw -o - "$FULLJ" 2>/dev/null || true)"
+ls -t "$SHARE/releases/"Peny-Toolkit-*.zip | tail -n +4 | while read -r old; do [ "$(basename "$old")" = "$KEEP" ] || rm -f "$old"; done
 
 if [ $PANEL_ONLY = 1 ]; then
   # Today's panel and installer scripts into the unpacked installer (its programs stay).

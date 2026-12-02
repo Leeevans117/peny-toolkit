@@ -182,6 +182,6 @@ ditto -c -k --keepParent "$ROOT" "$OUT/$ZIP"
 SHA="$(shasum -a 256 "$OUT/$ZIP" | cut -d' ' -f1)"
 SIZE="$(stat -f %z "$OUT/$ZIP")"
 cat > "$OUT/version.json" <<JSON
-{"v": "$V", "version": "$VERSION", "build": $BUILD, "commit": "$COMMIT", "zip": "$ZIP", "sha256": "$SHA", "size": $SIZE, "tools": "$TOOLS_FP", "panelOnly": $PO_JSON}
+{"v": "$V", "version": "$VERSION", "build": $BUILD, "commit": "$COMMIT", "zip": "$ZIP", "sha256": "$SHA", "size": $SIZE, "tools": "$TOOLS_FP", "panelOnly": $PO_JSON, "fullZip": "${PENY_FULL_ZIP:-}", "fullSha256": "${PENY_FULL_SHA:-}"}
 JSON
 say "Built $OUT/$ZIP ($(( SIZE / 1048576 )) MB$([ $PANEL_ONLY = 1 ] && echo ", panel only")), $V, version $VERSION, commit $COMMIT"

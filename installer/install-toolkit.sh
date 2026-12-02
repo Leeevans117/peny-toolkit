@@ -209,7 +209,14 @@ fi
 step "Step 6: Automatic updates from the office server"
 cp "$P/update.sh" "$SUPPORT/update.sh.new" && chmod +x "$SUPPORT/update.sh.new" && mv "$SUPPORT/update.sh.new" "$SUPPORT/update.sh"
 [ -f "$SUPPORT/update.conf" ] || cp "$P/update.conf.default" "$SUPPORT/update.conf"
-cp "$P/VERSION.json" "$SUPPORT/installed.json"
+if [ ! -d "$P/tools/bin" ]; then
+  # Panel only: the programs are still the ones from the last full install, so keep that
+  # tools fingerprint (update.sh compares it to decide when a full package is needed).
+  OLDT="$(plutil -extract tools raw -o - "$SUPPORT/installed.json" 2>/dev/null || true)"
+  sed "s/\"tools\": \"[^\"]*\"/\"tools\": \"$OLDT\"/" "$P/VERSION.json" > "$SUPPORT/installed.json"
+else
+  cp "$P/VERSION.json" "$SUPPORT/installed.json"
+fi
 # Updates are started by the Peny Toolkit panel (core/updater.js): it runs inside
 # Premiere, which may read the office server. A launchd agent may not (macOS answers
 # "Operation not permitted" on /Volumes/ampdata without Full Disk Access), so the agent

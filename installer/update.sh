@@ -57,6 +57,18 @@ if [ "$NEW_BUILD" -le "$HAVE_BUILD" ]; then
   quiet "up to date ($(field version "$SUPPORT/installed.json"))"; exit 0
 fi
 
+# A panel-only release keeps this Mac's programs. If they are not the ones that release
+# was built against (this Mac missed the last full release, or was installed before
+# fingerprints existed), take the last full release first; the next check (a minute
+# later) then installs the newer panel-only one.
+if [ "$(field panelOnly "$TMP/version.json")" = true ] && [ "$(field tools "$SUPPORT/installed.json")" != "$(field tools "$TMP/version.json")" ]; then
+  FZ="$(field fullZip "$TMP/version.json")"; FS="$(field fullSha256 "$TMP/version.json")"
+  if [ -n "$FZ" ] && [ -n "$FS" ]; then
+    log "this Mac's programs differ from the ones $NEW_VERSION was built for: installing the full release $FZ first"
+    ZIP="$FZ"; SHA="$FS"; NEW_VERSION="$NEW_VERSION (full package $FZ first)"
+  fi
+fi
+
 rm -f "$SUPPORT/.last-status"
 log "installing $NEW_VERSION from $R"
 get "$ZIP" || { log "could not copy $R/$ZIP"; exit 1; }
