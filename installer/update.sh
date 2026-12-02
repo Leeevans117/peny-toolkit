@@ -1,6 +1,6 @@
 #!/bin/bash
 # Peny Toolkit updater for Macs set up with the one-click installer (no git, no GitHub).
-# The Peny Toolkit panel runs it every 5 minutes while it is open (core/updater.js; a
+# The Peny Toolkit panel runs it every minute while it is open (core/updater.js; a
 # launchd agent may not read the office server). Safe to run by hand:
 #   "$HOME/Library/Application Support/PenyToolkit/update.sh"
 #
@@ -19,7 +19,7 @@ LOG="$HOME/Library/Logs/PenyToolkit-update.log"
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$(dirname "$LOG")"
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"; }
-# "Nothing to do" lines are logged only when they change (the check runs every 5 minutes).
+# "Nothing to do" lines are logged only when they change (the check runs every minute).
 quiet() { [ "$(cat "$SUPPORT/.last-status" 2>/dev/null)" = "$1" ] || { log "$1"; printf '%s\n' "$1" > "$SUPPORT/.last-status"; }; }
 
 PENY_RELEASES=""
@@ -55,6 +55,18 @@ HAVE_BUILD="$(field build "$SUPPORT/installed.json")"; HAVE_BUILD="${HAVE_BUILD:
 case "$NEW_BUILD$HAVE_BUILD" in *[!0-9]*|"") log "unreadable version.json in $R"; exit 1 ;; esac
 if [ "$NEW_BUILD" -le "$HAVE_BUILD" ]; then
   quiet "up to date ($(field version "$SUPPORT/installed.json"))"; exit 0
+fi
+
+# A panel-only release keeps this Mac's programs. If they are not the ones that release
+# was built against (this Mac missed the last full release, or was installed before
+# fingerprints existed), take the last full release first; the next check (a minute
+# later) then installs the newer panel-only one.
+if [ "$(field panelOnly "$TMP/version.json")" = true ] && [ "$(field tools "$SUPPORT/installed.json")" != "$(field tools "$TMP/version.json")" ]; then
+  FZ="$(field fullZip "$TMP/version.json")"; FS="$(field fullSha256 "$TMP/version.json")"
+  if [ -n "$FZ" ] && [ -n "$FS" ]; then
+    log "this Mac's programs differ from the ones $NEW_VERSION was built for: installing the full release $FZ first"
+    ZIP="$FZ"; SHA="$FS"; NEW_VERSION="the full package $FZ (then $NEW_VERSION at the next check)"
+  fi
 fi
 
 rm -f "$SUPPORT/.last-status"
