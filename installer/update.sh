@@ -65,7 +65,7 @@ if [ "$(field panelOnly "$TMP/version.json")" = true ] && [ "$(field tools "$SUP
   FZ="$(field fullZip "$TMP/version.json")"; FS="$(field fullSha256 "$TMP/version.json")"
   if [ -n "$FZ" ] && [ -n "$FS" ]; then
     log "this Mac's programs differ from the ones $NEW_VERSION was built for: installing the full release $FZ first"
-    ZIP="$FZ"; SHA="$FS"; NEW_VERSION="$NEW_VERSION (full package $FZ first)"
+    ZIP="$FZ"; SHA="$FS"; NEW_VERSION="the full package $FZ (then $NEW_VERSION at the next check)"
   fi
 fi
 
