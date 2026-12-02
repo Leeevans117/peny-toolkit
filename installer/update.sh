@@ -1,6 +1,6 @@
 #!/bin/bash
 # Peny Toolkit updater for Macs set up with the one-click installer (no git, no GitHub).
-# The Peny Toolkit panel runs it every 5 minutes while it is open (core/updater.js; a
+# The Peny Toolkit panel runs it every minute while it is open (core/updater.js; a
 # launchd agent may not read the office server). Safe to run by hand:
 #   "$HOME/Library/Application Support/PenyToolkit/update.sh"
 #
@@ -19,7 +19,7 @@ LOG="$HOME/Library/Logs/PenyToolkit-update.log"
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$(dirname "$LOG")"
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"; }
-# "Nothing to do" lines are logged only when they change (the check runs every 5 minutes).
+# "Nothing to do" lines are logged only when they change (the check runs every minute).
 quiet() { [ "$(cat "$SUPPORT/.last-status" 2>/dev/null)" = "$1" ] || { log "$1"; printf '%s\n' "$1" > "$SUPPORT/.last-status"; }; }
 
 PENY_RELEASES=""
