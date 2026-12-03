@@ -47,11 +47,11 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
     if (it && String(it.mediaType) === "Video") clips.push(it);
   }
   if (params.info) return info();
-  if (!clips.length) return T.fail("Select one or more video clips on the timeline first.");
-  // Safety (26 Nov 2026): a Live pass once hit 698 selected clips. More than MAX_CLIPS needs
-  // params.many (the panel asks first); Live never sends it.
-  var MAX_CLIPS = 12;
-  if (clips.length > MAX_CLIPS && !params.many) return T.fail(clips.length + " clips are selected. Zoom works on up to " + MAX_CLIPS + " at a time; select fewer clips.", { tooMany: clips.length });
+  if (!clips.length) return T.fail("Select a video clip on the timeline first.");
+  // One clip at a time (Lee, 3 Dec 2026: Zoom went onto every clip of his live sequence). With
+  // more than one video clip selected Zoom does nothing; Reset may take several clips but then
+  // only touches clips Zoom itself keyed (see resetAll), so hand-made keys are never stripped.
+  if (clips.length > 1 && !params.reset) return T.fail(clips.length + " clips are selected. Zoom works on one clip at a time: select just one clip.", { tooMany: clips.length });
   if (params.reset) return resetAll();
 
   var p = Z.norm(params);
@@ -222,6 +222,7 @@ PenyToolkit.skills["photo-zoom"] = function (params) {
     var bs = loadBases(), m = 0, u = 0, tz = 0, names = [];
     for (var r = 0; r < clips.length; r++) {
       var c = clips[r], bk = baseKey(c), b = bs[bk], mo2 = motionOf(c), hit = false;
+      if (clips.length > 1 && !b) continue; // several clips: only the ones Zoom keyed
       if (mo2) {
         var sc2 = prop(mo2, ["Scale"]), po2 = prop(mo2, ["Position"]), ro2 = prop(mo2, ["Rotation"]);
         var at = c.inPoint.seconds;

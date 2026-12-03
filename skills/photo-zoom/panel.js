@@ -129,7 +129,7 @@ module.exports = function (api) {
     api.evalSkill(settings({ draft: draft })).then(function (r) {
       live.busy = false;
       liveNote(r && r.ok ? "Live · " + (r.details && r.details.done ? r.details.done.length : 0) + " clip" + (r.details && r.details.done && r.details.done.length === 1 ? "" : "s") + " updated (" + (Date.now() - t0) + " ms)"
-        : "Live · " + (r && r.error && /Select one/.test(r.error) ? "select a clip on the timeline" : r && r.details && r.details.tooMany ? r.details.tooMany + " clips selected: Live works on up to 12" : (r && r.error) || "no answer"), !(r && r.ok));
+        : "Live · " + (r && r.error && /Select a video clip/.test(r.error) ? "select a clip on the timeline" : r && r.details && r.details.tooMany ? r.details.tooMany + " clips selected: Zoom works on one clip at a time" : (r && r.error) || "no answer"), !(r && r.ok));
       if (live.final) { live.final = false; send(false); return; }
       pump();
     });
@@ -137,17 +137,11 @@ module.exports = function (api) {
   function liveNote(text, warn) { if (ui && ui.liveNote) { ui.liveNote.textContent = text; ui.liveNote.style.color = warn ? "var(--warn, #f5a623)" : ""; } }
 
   // The test inbox passes its own settings; a button press passes none.
-  // More than 12 selected clips: Premiere refuses until you confirm here (Live never confirms).
+  // One clip at a time (3 Dec 2026): with several clips selected premiere.jsx refuses and
+  // nothing is changed; there is no way round it from the panel.
   function apply(given) {
-    api.status("Zoom: applying to selected clips…");
-    return api.evalSkill(settings(given)).then(function (r) {
-      var n = r && r.details && r.details.tooMany;
-      if (n && window.confirm("Apply the zoom to all " + n + " selected clips?\n\nThis can take a while and Premiere cannot be stopped once it starts.")) {
-        api.status("Zoom: applying to " + n + " clips…");
-        return api.evalSkill(settings({ many: true }));
-      }
-      return r;
-    }).then(function (r) { pollInfo(true); return r; });
+    api.status("Zoom: applying to the selected clip…");
+    return api.evalSkill(settings(given)).then(function (r) { pollInfo(true); return r; });
   }
 
   // ---- Motion ----
