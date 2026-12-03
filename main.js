@@ -1243,6 +1243,8 @@ function initLayout() {
   document.getElementById("btn-keys").addEventListener("click", showKeys);
   var updBtn = document.getElementById("btn-update");
   if (updBtn) updBtn.addEventListener("click", checkForUpdates);
+  var testBtn = document.getElementById("btn-test");
+  if (testBtn) testBtn.addEventListener("click", testButton);
   document.getElementById("btn-style").addEventListener("click", showStyles);
   [].forEach.call(document.querySelectorAll(".auxbar .tab"), function (b) { b.addEventListener("click", function () { showTab(b.getAttribute("data-tab")); }); });
   // Drag the splitter to size the pane (height at the bottom, width on the side).
@@ -1385,6 +1387,16 @@ function startVersion() {
 var versionShow = null, updateMsgTimer = null;
 function installedStamp() {
   try { return fs.readFileSync(path.join(extRoot, "VERSION.json"), "utf-8"); } catch (e) { return ""; }
+}
+// TEST button (Lee, 3 Dec 2026): only shows a message under the header and in the Log.
+// Touches nothing in Premiere. Remove after the update test.
+function testButton() {
+  var el = document.getElementById("ver");
+  log("Test button pressed: this button arrived with the update.");
+  if (!el) return;
+  clearTimeout(updateMsgTimer);
+  el.textContent = "Test button works: this arrived with the update.";
+  updateMsgTimer = setTimeout(function () { if (versionShow) versionShow(); }, 8000);
 }
 function checkForUpdates() {
   var el = document.getElementById("ver"), btn = document.getElementById("btn-update");
