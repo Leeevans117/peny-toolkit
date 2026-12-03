@@ -17,7 +17,7 @@ Peny Toolkit installer
    If it is not in the list, quit Premiere and open it again.
 
 Updates arrive by themselves: while the Peny Toolkit panel is open in Premiere, every
-5 minutes it looks in the office server folder
+minute it looks in the office server folder
 /Volumes/ampdata/Peny/Claude/PenyToolkit/releases and installs a newer version if there
 is one (it skips quietly when the server is not connected).
 

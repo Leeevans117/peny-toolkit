@@ -29,7 +29,7 @@ What it installs (all in the user's own folders, so no admin password):
 | Peny LUT Presets.prfpset | `~/PenyToolkit-scratch/colour/` |
 | colour-baseline.json (camera -> LUT choices) | `~/.peny-toolkit/` (only if missing) |
 | PlayerDebugMode 1 for CSXS 11, 12, 13 | macOS defaults (lets Premiere load the unsigned panel) |
-| Updater, run by the open panel every 5 minutes (older versions' launchd agent `com.peny.toolkit.nas-update` is removed) | `~/Library/Application Support/PenyToolkit/update.sh` + `update.conf` + `panel-updates` |
+| Updater, run by the open panel every minute (older versions' launchd agent `com.peny.toolkit.nas-update` is removed) | `~/Library/Application Support/PenyToolkit/update.sh` + `update.conf` + `panel-updates` |
 
 Log: `~/Library/Logs/PenyToolkit-install.log`. Options (run
 `".../payload/install-toolkit.sh" --help`): `--no-models`, `--home DIR` (test run into a
@@ -56,7 +56,7 @@ spare folder), `--nas-updates` / `--panel-from-release` (developer Macs, below).
 
 ### Updates on installer Macs (live)
 
-While the Peny Toolkit panel is open (30 s after it opens, then every 5 minutes, never
+While the Peny Toolkit panel is open (30 s after it opens, then every minute, never
 during a running action) it runs `update.sh` (`core/updater.js`). Programs the panel
 starts run as part of Premiere, which may read the office server; a launchd agent may
 not without Full Disk Access, so no agent is used and no permission is needed. With
@@ -71,7 +71,7 @@ open panel soft-reloads, or waits until its current job ends). Log:
 `"$HOME/Library/Application Support/PenyToolkit/update.sh"`.
 
 On the build machine (`docs/build-machine.md`), every commit on `main` is published automatically: the post-commit hook
-(and the hourly `auto-update.sh`, to catch up after the server was disconnected) runs
+(and `auto-update.sh`, every minute from the open panel,, to catch up after the server was disconnected) runs
 `tools/auto-publish.sh`, which runs `publish-release.sh` when the commit is not on the
 server yet. So a change reaches every connected installer Mac within about 6 minutes
 (about 1 minute to build, up to 5 to be picked up). Log:

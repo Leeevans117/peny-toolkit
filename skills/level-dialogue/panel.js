@@ -1,0 +1,174 @@
+// Level Dialogue, panel side: render, measure (analyse.py), apply, render again, check.
+var fs = require("fs"), path = require("path"), os = require("os"), childProcess = require("child_process");
+var WORK = "/tmp/peny-toolkit/level-dialogue";
+function bundled(n) { return path.join(os.homedir(), "Library", "Application Support", "PenyToolkit", "bin", n); }
+var FFMPEG = [bundled("ffmpeg"), "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"];
+var PYTHON = [bundled("python3"), "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"];
+
+// "A5-A16, A18" -> [4..15, 17]
+function parseTracks(text, fallback) {
+  var out = [];
+  String(text || fallback).toUpperCase().replace(/\s*-\s*/g, "-").split(/[\s,;]+/).forEach(function (p) {
+    var m = /^A?(\d+)(?:-A?(\d+))?$/.exec(p);
+    if (m) for (var i = +m[1]; i <= +(m[2] || m[1]); i++) if (i > 0 && out.indexOf(i - 1) < 0) out.push(i - 1);
+  });
+  return out;
+}
+function tc(s) { var m = Math.floor(s / 60); return m + ":" + (s % 60 < 10 ? "0" : "") + (s % 60).toFixed(1); }
+function note(c, extra) { return "A" + (c.track + 1) + " | " + c.a.toFixed(3) + " | gain " + c.gain + " | " + extra; }
+function outside(p) { return p !== null && (p > -5.95 || p < -9.05); }
+
+module.exports = function (api) {
+  var busy = null;
+  function jsx(p) { return api.evalSkill(p).then(function (r) { if (!r.ok) throw new Error("[" + p.action + "] " + r.error); return r.details; }); }
+  function tools() {
+    var ff = FFMPEG.filter(fs.existsSync)[0];
+    var py = PYTHON.filter(function (p) {
+      if (!fs.existsSync(p)) return false;
+      try { childProcess.execFileSync(p, ["-c", "import numpy"], { stdio: "ignore" }); return true; } catch (e) { return false; }
+    })[0];
+    if (!ff || !py) throw new Error("ffmpeg or python3 with numpy not found.");
+    return { ff: ff, py: py };
+  }
+  function analyse(t, mode, wav, clips) {
+    if (!clips.length) return Promise.resolve([]);
+    return new Promise(function (ok, no) {
+      var child = childProcess.spawn(t.py, [path.join(api.skillDir, "analyse.py")]), out = "", err = "";
+      child.stdout.on("data", function (d) { out += d; });
+      child.stderr.on("data", function (d) { err += d; });
+      child.on("error", no);
+      child.on("close", function (code) {
+        if (code !== 0) return no(new Error("analyse.py: " + err.slice(-400)));
+        try { ok(JSON.parse(out)); } catch (e) { no(e); }
+      });
+      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, clips: clips, ffmpeg: t.ff }));
+    });
+  }
+  function render(dir, name, tracks) {
+    var wav = path.join(dir, name + ".wav");
+    api.status("Level Dialogue: rendering (" + name + ")…");
+    return jsx({ action: "render", tracks: tracks, path: wav, preset: path.join(api.skillDir, "..", "sound-pass", "wav-float.epr") })
+      .then(function () { return wav; });
+  }
+  function changes(plan) {
+    return plan.filter(function (c) { return c.action === "set"; }).map(function (c) { return { track: c.track, id: c.id, delta: c.delta, keys: c.keys }; });
+  }
+  function apply(list) { return list.length ? jsx({ action: "apply", clips: list }) : Promise.resolve(); }
+
+  // Levels `clips` using renders of `tracks`, checks the result and corrects once.
+  function level(t, dir, name, tracks, clips) {
+    var plan, left = [];
+    if (!clips.length) return Promise.resolve({ plan: [], outside: [] });
+    return render(dir, name + "-before", tracks).then(function (wav) {
+      return analyse(t, "plan", wav, clips).then(function (p) { plan = p; fs.unlinkSync(wav); });
+    }).then(function () { return apply(changes(plan)); }).then(function () {
+      return check(t, dir, name + "-after", tracks, plan);
+    }).then(function (peaks) {
+      var fix = peaks.filter(function (c) { return outside(c.peak); }).map(function (c) {
+        var want = c.peak > -5.95 ? -6.1 - c.peak : -8.9 - c.peak;
+        return { track: c.track, id: c.id, delta: Math.max(-6, Math.min(want, 15 - (c.maxv + c.delta), 6)), keys: [] };
+      });
+      if (!fix.length) return peaks;
+      return apply(fix).then(function () { return check(t, dir, name + "-final", tracks, plan); });
+    }).then(function (peaks) {
+      left = peaks.filter(function (c) { return outside(c.peak); });
+      return { plan: plan, outside: left };
+    });
+  }
+  function check(t, dir, name, tracks, plan) {
+    return render(dir, name, tracks).then(function (wav) {
+      return analyse(t, "peaks", wav, plan.filter(function (c) { return c.action === "set"; })).then(function (r) { fs.unlinkSync(wav); return r; });
+    });
+  }
+  function workDir() {
+    var dir = path.join(WORK, new Date().toISOString().replace(/[:.]/g, "-"));
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  function finish(dir, report, summary) {
+    fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report, null, 1));
+    api.status(summary);
+    return { ok: true, summary: summary, details: { workFolder: dir, outside: report.outside.map(function (c) { return "A" + (c.track + 1) + " " + tc(c.a) + " peak " + c.peak.toFixed(1); }) } };
+  }
+
+  function run(params) {
+    var t = tools(), dir = workDir(), main = parseTracks(params.tracks, "A5-A16"), mixed = parseTracks(params.check, "A18, A19");
+    var voice, spoken = [], checks = [], ignored = 0, report = { levelled: [], needGain: [], outside: [] };
+    function take(r) {
+      report.levelled = report.levelled.concat(r.plan.filter(function (c) { return c.action === "set"; }));
+      report.needGain = report.needGain.concat(r.plan.filter(function (c) { return c.action === "marker"; }));
+      report.outside = report.outside.concat(r.outside);
+    }
+    return jsx({ action: "copy" }).then(function () { return jsx({ action: "scan", tracks: main }); }).then(function (s) {
+      voice = s.clips; report.muted = s.muted; report.noGain = s.noGain;
+      voice.forEach(function (c) { c.ride = !c.keyed; });
+      return mixed.reduce(function (chain, tr) {
+        return chain.then(function () { return jsx({ action: "scan", tracks: [tr] }); }).then(function (m) {
+          if (!m.clips.length) return;
+          return render(dir, "speech-A" + (tr + 1), [tr]).then(function (wav) {
+            return analyse(t, "speech", wav, m.clips).then(function (res) {
+              fs.unlinkSync(wav);
+              res.forEach(function (c) {
+                if (c.speech === "speech") spoken.push(c);
+                else if (c.speech === "unsure") checks.push(c);
+                else ignored++;
+              });
+            });
+          });
+        });
+      }, Promise.resolve());
+    }).then(function () { return level(t, dir, "dialogue", main, voice); }).then(take).then(function () {
+      var tracks = [];
+      spoken.forEach(function (c) { c.ride = false; if (tracks.indexOf(c.track) < 0) tracks.push(c.track); });
+      return level(t, dir, "mixed", tracks, spoken).then(take);
+    }).then(function () {
+      var add = report.needGain.map(function (c) {
+        return { t: c.a, kind: "needs gain", note: note(c, "raise Audio Gain by about " + Math.ceil(c.short_by + 3) + " dB") };
+      }).concat(checks.map(function (c) { return { t: c.a, kind: "check", note: note(c, "might be speech; not levelled") }; }));
+      return jsx({ action: "markers", remove: ["needs gain", "check"], add: add });
+    }).then(function () {
+      report.checks = checks; report.ignored = ignored;
+      return finish(dir, report, report.levelled.length + " clips levelled, " + report.needGain.length + " need gain, " + checks.length +
+        " to check, " + ignored + " with no speech ignored, " + report.outside.length + " outside -9 to -6 dB. Nothing saved.");
+    });
+  }
+
+  // Second button: marked clips whose Audio Gain has gone up since they were marked.
+  function marked() {
+    var t = tools(), dir = workDir(), todo = [], waiting = [], markers;
+    return jsx({ action: "marked" }).then(function (m) {
+      markers = m.markers;
+      var tracks = [];
+      markers.forEach(function (k) { var tr = parseInt(k.note.slice(1), 10) - 1; if (tracks.indexOf(tr) < 0) tracks.push(tr); });
+      if (!tracks.length) throw new Error("No \"needs gain\" markers on this sequence.");
+      return jsx({ action: "scan", tracks: tracks }).then(function (s) {
+        markers.forEach(function (k) {
+          var p = k.note.split(" | "), tr = parseInt(p[0].slice(1), 10) - 1, at = parseFloat(p[1]), was = parseFloat(p[2].replace("gain ", ""));
+          var c = s.clips.filter(function (x) { return x.track === tr && Math.abs(x.a - at) < 0.05; })[0];
+          if (c && c.gain !== null && c.gain > was + 0.1) { c.ride = !c.keyed; todo.push(c); } else waiting.push(k);
+        });
+        if (!todo.length) throw new Error("None of the " + markers.length + " marked clips has had its Audio Gain raised yet.");
+        return level(t, dir, "marked", tracks, todo);
+      });
+    }).then(function (r) {
+      var still = r.plan.filter(function (c) { return c.action !== "set"; });
+      var add = waiting.map(function (k) { return { t: k.t, kind: "needs gain", note: k.note }; })
+        .concat(still.map(function (c) { return { t: c.a, kind: "needs gain", note: note(c, "still too quiet; raise Audio Gain more") }; }));
+      return jsx({ action: "markers", remove: ["needs gain"], add: add }).then(function () {
+        return finish(dir, { outside: r.outside, plan: r.plan }, (todo.length - still.length) + " marked clip(s) levelled, " +
+          (waiting.length + still.length) + " still marked. Nothing saved.");
+      });
+    });
+  }
+
+  function guard(name, fn) {
+    return function (params) {
+      busy = name;
+      return new Promise(function (ok) { ok(fn(params || {})); }).catch(function (e) {
+        api.status("Level Dialogue stopped: " + e.message);
+        return { ok: false, error: "Level Dialogue stopped: " + e.message };
+      }).then(function (r) { busy = null; return r; });
+    };
+  }
+  return { actions: { run: guard("Level Dialogue", run), marked: guard("Level marked clips", marked) }, busy: function () { return busy; } };
+};

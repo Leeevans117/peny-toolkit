@@ -1,6 +1,8 @@
 #!/bin/bash
 # Keeps this Mac's toolkit in step with GitHub. Run every hour by the launchd agent
-# com.peny.toolkit.update (installed by setup.sh), and safe to run by hand.
+# com.peny.toolkit.update (installed by setup.sh), every minute by the open panel on the
+# build machine (core/updater.js), by the panel's Check for updates button, and safe to
+# run by hand.
 # - Pushes local commits that have not reached GitHub yet.
 # - Pulls new commits (fast-forward only) and runs install.sh, which soft-reloads the
 #   open panel (or waits until the running action finishes).
@@ -19,7 +21,14 @@ cd "$REPO" || exit 1
 branch="$(git rev-parse --abbrev-ref HEAD)"
 [ "$branch" = main ] || { log "skip: on branch $branch"; exit 0; }
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { log "skip: uncommitted changes"; exit 0; }
-git fetch -q origin main 2>>"$LOG" || { log "fetch failed (offline?)"; exit 1; }
+# On the build machine the open panel runs this every minute (core/updater.js), so a failed
+# fetch is logged once until it works again, not 60 times an hour.
+FETCH_STATE="${TMPDIR:-/tmp}/peny-auto-update-fetch-failed"
+if ! git fetch -q origin main 2>"$FETCH_STATE.err"; then
+  [ -f "$FETCH_STATE" ] || { log "fetch failed (offline?): $(tail -1 "$FETCH_STATE.err")"; touch "$FETCH_STATE"; }
+  exit 1
+fi
+[ -f "$FETCH_STATE" ] && { rm -f "$FETCH_STATE"; log "fetch works again"; }
 
 ahead=$(git rev-list --count origin/main..HEAD)
 behind=$(git rev-list --count HEAD..origin/main)

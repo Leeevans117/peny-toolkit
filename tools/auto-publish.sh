@@ -1,7 +1,7 @@
 #!/bin/bash
 # Publishes the toolkit to the office server whenever main has a commit that is not
-# published yet, so every installer Mac picks it up within 5 minutes (update.sh).
-# Run by the post-commit hook (in the background) and by auto-update.sh every hour
+# published yet, so every installer Mac picks it up within a minute (update.sh).
+# Run by the post-commit hook (in the background) and by auto-update.sh (every minute from the open panel on the build machine)
 # (catches up after the server was not connected). Does nothing unless this Mac is THE
 # build machine (~/.peny-toolkit/publisher, made by tools/become-builder.sh), when the
 # server is not connected, when this checkout is not on main, or when the commit is

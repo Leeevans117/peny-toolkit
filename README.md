@@ -146,3 +146,4 @@ section there before changing it.
 | Selects Setup (selects-sequences) | Builds UNCUT and empty Selects sequences per group from a footage bin | 6 Nov 2026: by shoot date, Lee ran it on World Champs |
 | Zoom (photo-zoom) | Netflix-style push/pull/drift on selected clips: sizes, drift, speed curve, Live updates, per-clip settings | 27 Nov 2026, Lee using it on Episode 1 (frame holds, 4K archive) |
 | Magic Nest (magic-nest) | Nests the selected clips in a sequence at the biggest source clip's size (8K in a UHD edit gives an 8K nest), framing unchanged, in bin Nests | 27 Nov 2026, Mac Studio QA project by test hook; not clicked by hand |
+| Level Dialogue (level-dialogue) | Levels dialogue per clip on a safe copy (peaks -9 to -6 dB), speech check on mixed tracks, markers; second button for clips given more Audio Gain | 3 Dec 2026, full Episode 1 copy by test hook; marked-clips button not run in Premiere |

@@ -17,7 +17,7 @@
 #   panel     HOME/Library/Application Support/Adobe/CEP/extensions/com.peny.toolkit
 #   tools     HOME/Library/Application Support/PenyToolkit/{bin,lib,python,ollama}
 #   updater   HOME/Library/Application Support/PenyToolkit/update.sh (+ update.conf,
-#             panel-updates), run by the open panel every 5 minutes (core/updater.js)
+#             panel-updates), run by the open panel every minute (core/updater.js)
 #   models    HOME/PenyToolkit-scratch/whisper-models, HOME/.ollama/models (copied from a
 #             "models" folder next to the installer folder, else the office server, else
 #             downloaded)
@@ -72,7 +72,17 @@ copy() { cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2"; }
 
 # --- 1. Programs ---------------------------------------------------------------
 step "Step 1: Programs the toolkit uses (ffmpeg, Whisper, Ollama, Python)"
-if [ "$(uname -m)" != arm64 ]; then
+if [ ! -d "$P/tools/bin" ] && [ $UPDATE = 1 ]; then
+  # A panel-only release (tools/publish-release.sh, 2 Dec 2026) carries no programs: the
+  # ones already installed stay as they are (rsync --delete from a missing folder would
+  # empty them).
+  if [ -x "$SUPPORT/bin/ffmpeg" ]; then done_ "programs unchanged in this update (panel only), left as they are in $SUPPORT/bin"
+  else todo "this update carries no programs and none are installed in $SUPPORT/bin - run the full installer (Install Peny Toolkit.command on the office server) once"; fi
+elif [ ! -d "$P/tools/bin" ]; then
+  echo "   This is a panel-only update package, not the full installer: nothing was installed."
+  echo "   Run Install Peny Toolkit.command in the office server folder Peny Toolkit Installer."
+  exit 1
+elif [ "$(uname -m)" != arm64 ]; then
   todo "This Mac is not Apple Silicon; the bundled programs only run on M1 or newer."
 else
   ok=1
@@ -199,7 +209,14 @@ fi
 step "Step 6: Automatic updates from the office server"
 cp "$P/update.sh" "$SUPPORT/update.sh.new" && chmod +x "$SUPPORT/update.sh.new" && mv "$SUPPORT/update.sh.new" "$SUPPORT/update.sh"
 [ -f "$SUPPORT/update.conf" ] || cp "$P/update.conf.default" "$SUPPORT/update.conf"
-cp "$P/VERSION.json" "$SUPPORT/installed.json"
+if [ ! -d "$P/tools/bin" ]; then
+  # Panel only: the programs are still the ones from the last full install, so keep that
+  # tools fingerprint (update.sh compares it to decide when a full package is needed).
+  OLDT="$(plutil -extract tools raw -o - "$SUPPORT/installed.json" 2>/dev/null || true)"
+  sed "s/\"tools\": \"[^\"]*\"/\"tools\": \"$OLDT\"/" "$P/VERSION.json" > "$SUPPORT/installed.json"
+else
+  cp "$P/VERSION.json" "$SUPPORT/installed.json"
+fi
 # Updates are started by the Peny Toolkit panel (core/updater.js): it runs inside
 # Premiere, which may read the office server. A launchd agent may not (macOS answers
 # "Operation not permitted" on /Volumes/ampdata without Full Disk Access), so the agent
@@ -218,7 +235,7 @@ elif [ $DEV = 1 ] && [ $NAS_UPDATES = 0 ]; then
   done_ "developer Mac: updates come from git (auto-update.sh); NAS updates not turned on"
 else
   touch "$SUPPORT/panel-updates"
-  done_ "while the Peny Toolkit panel is open it checks $(sed -n 's/^PENY_RELEASES="\(.*\)"$/\1/p' "$SUPPORT/update.conf") every 5 minutes for a newer version"
+  done_ "while the Peny Toolkit panel is open it checks $(sed -n 's/^PENY_RELEASES="\(.*\)"$/\1/p' "$SUPPORT/update.conf") every minute for a newer version"
 fi
 
 # --- Things only a person can do -------------------------------------------------------

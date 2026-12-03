@@ -1,0 +1,17 @@
+{
+  "id": "level-dialogue",
+  "name": "Level Dialogue",
+  "description": "Levels dialogue clip by clip with peaks between -9 and -6 dB, on a safe copy. Marks clips that need Audio Gain or a listen.",
+  "order": 7.2,
+  "icon": "icon.svg",
+  "entry": "premiere.jsx",
+  "panel": "panel.js",
+  "inputs": [
+    { "id": "tracks", "label": "Dialogue tracks", "placeholder": "A5-A16" },
+    { "id": "check", "label": "Mixed tracks (speech checked first)", "placeholder": "A18, A19" }
+  ],
+  "actions": [
+    { "id": "run", "label": "Level dialogue", "style": "primary" },
+    { "id": "marked", "label": "Level marked clips (after Audio Gain)", "style": "secondary" }
+  ]
+}

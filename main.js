@@ -1241,6 +1241,10 @@ function initLayout() {
   document.getElementById("btn-view").addEventListener("click", toggleGrid);
   document.getElementById("btn-history").addEventListener("click", function () { showTab(pref("tab") === "history" && pref("layout") !== "hidden" ? "log" : "history"); });
   document.getElementById("btn-keys").addEventListener("click", showKeys);
+  var updBtn = document.getElementById("btn-update");
+  if (updBtn) updBtn.addEventListener("click", checkForUpdates);
+  var testBtn = document.getElementById("btn-test");
+  if (testBtn) testBtn.addEventListener("click", testButton);
   document.getElementById("btn-style").addEventListener("click", showStyles);
   [].forEach.call(document.querySelectorAll(".auxbar .tab"), function (b) { b.addEventListener("click", function () { showTab(b.getAttribute("data-tab")); }); });
   // Drag the splitter to size the pane (height at the bottom, width on the side).
@@ -1374,6 +1378,50 @@ function startVersion() {
   }
   show();
   versionTimer = setInterval(show, 60 * 1000);
+  versionShow = show;
+}
+
+// ---- Check for updates button (Lee, 2 Dec 2026) ----
+// Runs the update scripts now (core/updater.js checkNow) and says what happened on the
+// version line. An update that installs soft-reloads the panel, which shows the new V.
+var versionShow = null, updateMsgTimer = null;
+function installedStamp() {
+  try { return fs.readFileSync(path.join(extRoot, "VERSION.json"), "utf-8"); } catch (e) { return ""; }
+}
+// TEST button (Lee, 3 Dec 2026): only shows a message under the header and in the Log.
+// Touches nothing in Premiere. Remove after the update test.
+function testButton() {
+  var el = document.getElementById("ver");
+  log("Test button pressed: this button arrived with the update.");
+  if (!el) return;
+  clearTimeout(updateMsgTimer);
+  el.textContent = "Test button works: this arrived with the update.";
+  updateMsgTimer = setTimeout(function () { if (versionShow) versionShow(); }, 8000);
+}
+function checkForUpdates() {
+  var el = document.getElementById("ver"), btn = document.getElementById("btn-update");
+  if (!updates || !el || (btn && btn.disabled)) return;
+  function say(text, keep) {
+    clearTimeout(updateMsgTimer);
+    el.textContent = text;
+    if (!keep) updateMsgTimer = setTimeout(function () { if (versionShow) versionShow(); }, 8000);
+  }
+  var before = installedStamp(), label = el.textContent;
+  if (btn) btn.disabled = true;
+  say("Checking for updates…", true);
+  log("Check for updates: started by hand");
+  updates.checkNow(function (r) {
+    if (btn) btn.disabled = false;
+    var msg;
+    if (r.busy) msg = "Can't update while a job runs (" + r.busy + "). Try again when it finishes.";
+    else if (r.running) msg = "An update check is already running. Try again in a minute.";
+    else if (r.none) msg = "This Mac has no updater set up (run the installer from the office server).";
+    else if (installedStamp() !== before) msg = "Updated. The panel reloads with the new version.";
+    else if (r.failed) msg = "The update check had a problem (see the Log tab). " + label;
+    else msg = "Up to date: " + label;
+    log("Check for updates: " + msg);
+    say(msg);
+  });
 }
 
 // ---- Start ----
