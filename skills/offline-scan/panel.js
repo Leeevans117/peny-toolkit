@@ -7,6 +7,9 @@
  *    whole frame, in case the box is off: keyframed Motion, scale to frame size...).
  * 4. Each stretch where the slate shows gets a red marker (earlier Offline Check markers are
  *    replaced; no other marker is touched) and a row in the list; a row moves the playhead.
+ * 5. Offline audio (Lee, 4 Dec 2026): every offline clip on an audio track that is not muted, also
+ *    inside nests, gets a red "Audio offline" marker; there is no picture to check, so all count.
+ *    In a nest the video marker also names the offline clip(s) inside it.
  * Media Pending is not covered: scripts cannot see it, and still renders wait for the media
  * (unverified). */
 var fs = require("fs");
@@ -57,7 +60,7 @@ module.exports = function (api) {
         row.style.cssText = "text-align:left;display:flex;gap:8px;align-items:baseline;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,59,48,.45);background:rgba(255,59,48,.10);color:inherit;cursor:pointer";
         var t = el("span", "mono", tc(h.start, last.fps)); t.style.fontFamily = "ui-monospace, Menlo, monospace";
         row.appendChild(t);
-        row.appendChild(el("span", "", h.track + "  " + h.name + (h.nested ? " (nest)" : "")));
+        row.appendChild(el("span", "", (h.audio ? "Audio  " : "") + h.track + "  " + h.name + (h.nested ? " (nest" + (h.inside ? ": " + h.inside : "") + ")" : "")));
         row.title = (h.path || h.name) + "\nClick to move the playhead here.";
         row.addEventListener("click", function () { api.evalSkill({ mode: "seek", t: h.start }); });
         box.appendChild(row);
@@ -129,14 +132,29 @@ module.exports = function (api) {
           if (inHit) hits.push(stretch(c, a, s[s.length - 1] + frame));
         });
         function stretch(c, a, b) {
-          return { start: a, end: Math.max(b, a + frame), track: c.track, name: c.name, nested: c.nested, path: c.path,
-            comment: c.track + " " + c.name + (c.nested ? " (nested sequence)" : "") + (c.path ? " - " + c.path : "") };
+          b = Math.max(b, a + frame);
+          // In a nest: name the offline clip(s) inside it that are under this stretch.
+          var inner = (c.inner || []).filter(function (n) { return n.end > a && n.start < b; });
+          var innerTxt = inner.map(function (n) { return n.where + (n.path ? " - " + n.path : ""); }).join("; ");
+          return { start: a, end: b, track: c.track, name: c.name, nested: c.nested, path: c.path || (inner[0] && inner[0].path) || "",
+            inside: inner.map(function (n) { return n.where; }).join("; "),
+            comment: c.track + " " + c.name + (c.nested ? " (nested sequence)" + (innerTxt ? ", inside: " + innerTxt : "") : "") + (c.path ? " - " + c.path : "") };
         }
+        // Audio: each offline clip you would hear gets its own marker ("Audio offline").
+        var audio = plan.audio || [];
+        audio.forEach(function (x) {
+          var parts = x.where.split(" > "), first = parts[0], sp = first.indexOf(" ");
+          hits.push({ start: x.start, end: Math.max(x.end, x.start + frame), audio: true, track: first.substring(0, sp), name: first.substring(sp + 1),
+            nested: parts.length > 1, inside: parts.length > 1 ? parts.slice(1).join(" > ") : "", path: x.path,
+            comment: x.where + (parts.length > 1 ? " (in nest)" : "") + (x.path ? " - " + x.path : "") });
+        });
         hits.sort(function (x, y) { return x.start - y.start; });
         var counts = plan.counts;
+        var audioNote = counts.mutedAudioTracks ? " Muted audio tracks are skipped (" + counts.mutedAudioTracks + ")." : "";
         var note = counts.offline ? "No Media offline showing in \"" + plan.sequence + "\". " + counts.offline + " offline clip(s) are all hidden (" +
           counts.fullyCovered + " covered, " + counts.disabled + " disabled, " + counts.hiddenTrack + " on hidden tracks" +
-          (counts.toCheck ? ", " + counts.toCheck + " checked by still" : "") + ")." : "No offline clips in \"" + plan.sequence + "\".";
+          (counts.toCheck ? ", " + counts.toCheck + " checked by still" : "") + ")." : "No offline picture in \"" + plan.sequence + "\".";
+        note += audio.length ? "" : " No offline audio you would hear." + audioNote;
         last = { hits: hits, fps: plan.fps, note: note };
         draw();
         var marks = params.markers === false ? Promise.resolve(null) : api.evalSkill({ mode: hits.length ? "mark" : "clear", hits: hits });
@@ -144,7 +162,8 @@ module.exports = function (api) {
           if (m && !m.ok) throw m;
           try { fs.rmdirSync(dir); } catch (e) {}
           var secs = Math.round((Date.now() - startedAt) / 100) / 10;
-          var summary = hits.length ? hits.length + " place(s) show Media offline in \"" + plan.sequence + "\"" + (m ? ", red markers added" : "") + "." : note;
+          var nAud = hits.filter(function (x) { return x.audio; }).length, nVid = hits.length - nAud;
+        var summary = hits.length ? nVid + " place(s) show Media offline and " + nAud + " offline audio clip(s) in \"" + plan.sequence + "\"" + (m ? ", red markers added" : "") + "." + (nAud ? audioNote : "") : note;
           if (unread.length) summary += " " + unread.length + " still(s) could not be checked (see log).";
           return { ok: true, summary: summary + " (" + times.length + " stills, " + secs + " s)", details: { hits: hits, counts: counts, stills: times.length, unread: unread, seconds: secs, markers: m ? m.details : null } };
         });
