@@ -30,6 +30,7 @@ var http = require("http");
 var childProcess = require("child_process");
 var pipeline = require("./pipeline.js");
 var fillers = require("./fillers.js");
+var premiereTx = require("./premiere-transcript.js");
 var ame = require(path.join(__dirname, "..", "..", "core", "ame.js"));
 
 var FFMPEG = [BUNDLED("ffmpeg"), "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"];
@@ -287,11 +288,20 @@ module.exports = function (api) {
     if (!inModelDir(VAD_MODEL)) missing.push(VAD_MODEL + " in " + MODEL_DIRS.join(" or "));
     if (missing.length) return Promise.resolve({ ok: false, error: "Missing on this Mac: " + missing.join("; ") + "." });
 
-    var t0 = Date.now(), scan, dir, answers, questions = [], themes = [], stats, server = null, times = {};
+    var t0 = Date.now(), scan, dir, answers, questions = [], themes = [], stats, server = null, times = {}, txSource = "";
     function lap(k) { times[k] = Math.round((Date.now() - t0) / 1000); }
     if (params.reuse) return markOnly(params.reuse, params);
-    api.status("Reading the sequence's audio…");
-    return api.evalSkill({ action: "scan", track: params.track || "", sequenceId: params.sequenceId }).then(function (r) {
+    // The AI model is checked first, before minutes of audio export and transcript: a Mac
+    // without it used to run to the end and put one "Answer" marker on (Lee, 11 Dec 2026).
+    api.status("Checking the local AI model…");
+    return startOllama(ollama).then(function (child) {
+      server = child;
+      return pipeline.pickModel();
+    }).then(function (model) {
+      api.log("Interview Selects: model " + model);
+      api.status("Reading the sequence's audio…");
+      return api.evalSkill({ action: "scan", track: params.track || "", sequenceId: params.sequenceId });
+    }).then(function (r) {
       if (!r.ok) throw { stop: r.error };
       scan = r.details;
       var safe = String(scan.sequence || "sequence").replace(/[^A-Za-z0-9 _-]+/g, "").replace(/\s+/g, "_").slice(0, 60);
@@ -304,17 +314,24 @@ module.exports = function (api) {
       return sequenceAudio(ffmpeg, scan, params, dir);
     }).then(function (wav) {
       lap("audio");
-      return transcribe(whisper, ffmpeg, wav, dir, scan.duration);
+      // Premiere's own transcript first (Lee, 11 Dec 2026), whisper when there is none.
+      if (params.premiereTranscript === false) { txSource = "whisper (Premiere transcript turned off)"; return transcribe(whisper, ffmpeg, wav, dir, scan.duration); }
+      api.status("Looking for Premiere's own transcript of these clips…");
+      return premiereTx.tryUse(scan, wav, dir).then(function (p) {
+        if (p.ok) { txSource = "Premiere"; api.log("Interview Selects: using Premiere's transcript: " + p.note + "."); return p.file; }
+        txSource = "whisper";
+        api.log("Interview Selects: Premiere's transcript not used (" + p.reason + "); transcribing with whisper.");
+        return transcribe(whisper, ffmpeg, wav, dir, scan.duration);
+      });
     }).then(function (json) {
       lap("transcribe");
       var lines = pipeline.readTranscript(json);
       if (lines.length < 5) throw { stop: "Whisper heard almost no speech (" + lines.length + " lines). Check the audio track." };
       api.status("Starting the local AI model…");
+      // Ollama is started again if it stopped during the transcript (it is left running when
+      // it was already up); the model was picked at the start.
       return startOllama(ollama).then(function (child) {
-        server = child;
-        return pipeline.pickModel();
-      }).then(function (model) {
-        api.log("Interview Selects: model " + model);
+        if (child) server = child;
         var w0 = Date.now();
         return pipeline.selectsByLabels(lines, { who: (params.name || "").trim(), wav: path.join(dir, "interview.wav") }, function (i, n, w) {
           if (cancelled) throw { stop: "Cancelled." };
@@ -368,10 +385,10 @@ module.exports = function (api) {
         (!o.mark.ok && why.length ? " (" + why.join("; ") + ")" : "") +
         (o.copy.details && o.copy.details.made ? " (a new copy; the original is untouched)" : "") +
         (o.cut ? ". Cut & raise: " + said(o.cut) : "") + ". Took " + fmt(times.total) +
-        " (audio " + times.audio + " s, transcript " + (times.transcribe - times.audio) + " s, answers " + (times.answers - times.transcribe) + " s). List: " + path.join(dir, "answers.csv");
+        " (audio " + times.audio + " s, transcript " + (times.transcribe - times.audio) + " s from " + txSource + ", answers " + (times.answers - times.transcribe) + " s). List: " + path.join(dir, "answers.csv");
       api.status(summary);
       return { ok: !!(o.mark.ok && o.cut && o.cut.ok), summary: summary, error: summary, details: {
-        sequence: d.sequence, markers: d.checked, cut: cd, skipped: cd.skipped, unmatched: cd.unmatched, questions: questions.length, themes: themes.length, topics: d.topics, wrong: d.wrong, failed: d.failed, workFolder: dir, stats: stats, times: times } };
+        sequence: d.sequence, markers: d.checked, cut: cd, skipped: cd.skipped, unmatched: cd.unmatched, questions: questions.length, themes: themes.length, topics: d.topics, wrong: d.wrong, failed: d.failed, workFolder: dir, stats: stats, times: times, transcript: txSource } };
     }).catch(function (e) {
       var msg = e && e.stop ? e.stop : "Interview Selects stopped: " + (e && e.message ? e.message : String(e));
       api.status(msg);

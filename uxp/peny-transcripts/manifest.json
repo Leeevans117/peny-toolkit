@@ -1,0 +1,28 @@
+{
+  "id": "com.peny.transcripts",
+  "name": "Peny Transcripts",
+  "version": "1.0.0",
+  "main": "index.html",
+  "manifestVersion": 5,
+  "host": { "app": "premierepro", "minVersion": "25.6.0" },
+  "requiredPermissions": {
+    "localFileSystem": "fullAccess"
+  },
+  "entrypoints": [
+    {
+      "id": "transcripts",
+      "type": "panel",
+      "label": { "default": "Peny Transcripts" },
+      "minimumSize": { "width": 180, "height": 60 },
+      "maximumSize": { "width": 2000, "height": 2000 },
+      "preferredDockedSize": { "width": 230, "height": 90 },
+      "preferredFloatingSize": { "width": 260, "height": 110 },
+      "icons": [
+        { "width": 23, "height": 23, "path": "icons/panel.svg", "scale": [1, 2], "theme": ["darkest", "dark", "medium", "lightest", "light"] }
+      ]
+    }
+  ],
+  "icons": [
+    { "width": 48, "height": 48, "path": "icons/plugin.svg", "scale": [1, 2], "theme": ["darkest", "dark", "medium", "lightest", "light", "all"], "species": ["pluginList"] }
+  ]
+}

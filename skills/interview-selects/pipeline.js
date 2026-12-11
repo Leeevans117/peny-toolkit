@@ -8,20 +8,31 @@ var childProcess = require("child_process");
 // qwen2.5:14b labels who speaks better than 32b and ~3x faster on the M4 Pro (Arly Kemp,
 // 29 Oct 2026); 32b is used when 14b isn't installed on this Mac (pickModel).
 var MODEL = "qwen2.5:14b", FALLBACK = "qwen2.5:32b";
+// Picks the model from the ones this Mac really has. It used to answer qwen2.5:14b even when
+// it was not installed; Ollama then refused every request (404 "model not found") and the run
+// went on with empty replies: 1 answer, 1 marker called "Answer", nothing cut (Lee, 11 Dec
+// 2026, another Mac). Now a Mac without either model stops with what to install.
 function pickModel() {
-  return new Promise(function (ok) {
+  return new Promise(function (ok, no) {
     var req = http.get({ host: "127.0.0.1", port: 11434, path: "/api/tags", timeout: 5000 }, function (res) {
       var out = ""; res.on("data", function (d) { out += d; });
       res.on("end", function () {
-        var names = [];
+        var names = null;
         try { names = (JSON.parse(out).models || []).map(function (m) { return m.name; }); } catch (e) {}
-        if (names.indexOf("qwen2.5:14b") < 0 && names.indexOf(FALLBACK) >= 0) MODEL = FALLBACK;
+        if (!names) return no(new Error("the local AI (Ollama) gave an unreadable model list: " + out.slice(0, 200)));
+        var pick = [MODEL, FALLBACK].filter(function (m) { return names.indexOf(m) >= 0; })[0];
+        if (!pick) return no(new Error(missingModelText(names)));
+        MODEL = pick;
         ok(MODEL);
       });
     });
-    req.on("error", function () { ok(MODEL); });
-    req.on("timeout", function () { req.destroy(); ok(MODEL); });
+    req.on("error", function (e) { no(new Error("the local AI (Ollama) is not answering on this Mac (" + e.message + ")")); });
+    req.on("timeout", function () { req.destroy(new Error("timed out after 5 s")); });
   });
+}
+function missingModelText(names) {
+  return "this Mac has no AI model for Find answers. It needs " + MODEL + " (or " + FALLBACK + "); it has " +
+    (names.length ? names.join(", ") : "none") + ". Install it with: ollama pull " + MODEL;
 }
 // Windows sent to Ollama at once (it is started with OLLAMA_NUM_PARALLEL to match): one
 // request at a time left the M4 Pro writing ~9 tokens/s, the slow part of Find answers.
@@ -112,7 +123,14 @@ function ollamaGenerateWith(text, schema, numCtx) {
     var req = http.request({ host: "127.0.0.1", port: 11434, path: "/api/generate", method: "POST",
       headers: { "content-type": "application/json", "content-length": Buffer.byteLength(data) } }, function (res) {
       var out = ""; res.on("data", function (d) { out += d; });
-      res.on("end", function () { try { ok(JSON.parse(out)); } catch (e) { no(new Error("Ollama reply unreadable: " + out.slice(0, 200))); } });
+      res.on("end", function () {
+        var j = null;
+        try { j = JSON.parse(out); } catch (e) { return no(new Error("Ollama reply unreadable: " + out.slice(0, 200))); }
+        // An error reply is valid JSON too ({"error": "model ... not found"}, HTTP 404/500):
+        // it used to count as an empty answer and the run carried on with nothing.
+        if (res.statusCode !== 200 || (j && j.error)) return no(new Error("the local AI (Ollama) refused: " + ((j && j.error) || "HTTP " + res.statusCode)));
+        ok(j);
+      });
     });
     req.on("error", no);
     req.setTimeout(30 * 60 * 1000, function () { req.destroy(new Error("Ollama timed out")); });
@@ -730,4 +748,4 @@ function selectsByLabels(lines, opts, progress) {
   });
 }
 
-module.exports = { selectsByLabels: selectsByLabels, pickModel: pickModel, model: function () { return MODEL; }, PARALLEL: PARALLEL, readTranscript: readTranscript, selects: selects, group: group, themes: themes, brief: brief, cleanOutline: cleanOutline, windows: windows, tc: tc, MODEL: MODEL };
+module.exports = { readWavDb: readWavDb, speechThreshold: speechThreshold, selectsByLabels: selectsByLabels, pickModel: pickModel, wantedModels: function () { return [MODEL, FALLBACK]; }, model: function () { return MODEL; }, PARALLEL: PARALLEL, readTranscript: readTranscript, selects: selects, group: group, themes: themes, brief: brief, cleanOutline: cleanOutline, windows: windows, tc: tc, MODEL: MODEL };

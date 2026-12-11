@@ -44,6 +44,12 @@
       "id": "fillers",
       "label": "Fillers to remove (optional)",
       "placeholder": "um, umm, uh, uhh, er, erm, ah, hmm"
+    },
+    {
+      "id": "premiereTranscript",
+      "label": "Use Premiere's transcript when the clips have one (else whisper)",
+      "type": "checkbox",
+      "default": true
     }
   ],
   "actions": [
@@ -110,7 +116,8 @@
       "description": "Transcribes the sound of the active interview sequence on this Mac (whisper): exactly what the timeline plays, so have the speaker's lav mic on the timeline. Premiere pauses for a few seconds at the start while that sound is read. works out line by line who is speaking with the local AI model (Ollama, no internet), and keeps everything the interviewee says, whether or not it answers a question: intros, statements, stories. It all goes on a copy called \"<sequence> Cut\": a Chapter marker per question, a Segmentation marker per broad theme, and the small topics as clip markers on the clip on the top video track (they belong to that footage, so they also show in other sequences that use it). Then, on that copy, each answer is cut and raised one track, with an adjustment layer named after each question and a row above with one per theme; nothing between the answers is removed (use Trim for that). Run it again on a Cut and it works on that Cut, no copy of a copy. The original is not changed. It stays on the sequence you started it on: you can switch to another sequence and keep working while it runs; the result goes on that sequence's copy, and if you have moved on the copy isn't opened over your work, its name is reported at the end.",
       "inputs": [
         "name",
-        "track"
+        "track",
+        "premiereTranscript"
       ],
       "actions": [
         "find"

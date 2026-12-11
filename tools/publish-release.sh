@@ -56,6 +56,13 @@ cp "$BUILD_DIR/$ZIP" "$SHARE/releases/$ZIP.part" && mv "$SHARE/releases/$ZIP.par
 # version.json last, so a Mac never sees a version whose zip is not complete yet.
 cp "$BUILD_DIR/version.json" "$SHARE/releases/version.json.part" && mv "$SHARE/releases/version.json.part" "$SHARE/releases/version.json"
 [ $PANEL_ONLY = 1 ] || cp "$BUILD_DIR/version.json" "$FULLJ"
+# Premiere add-on that hands Premiere's own transcripts to Find answers (uxp/peny-transcripts,
+# 11 Dec 2026). A .ccx is a zip with manifest.json at the top; each Mac double-clicks it once.
+if [ -f "$REPO/uxp/peny-transcripts/manifest.json" ]; then
+  ditto -c -k --norsrc --noextattr "$REPO/uxp/peny-transcripts" "$BUILD_DIR/peny-transcripts.ccx" \
+    && cp "$BUILD_DIR/peny-transcripts.ccx" "$SHARE/Peny Transcripts.ccx.part" && mv "$SHARE/Peny Transcripts.ccx.part" "$SHARE/Peny Transcripts.ccx" \
+    && echo "Premiere add-on: $SHARE/Peny Transcripts.ccx"
+fi
 KEEP="$(plutil -extract zip raw -o - "$FULLJ" 2>/dev/null || true)"
 ls -t "$SHARE/releases/"Peny-Toolkit-*.zip | tail -n +4 | while read -r old; do [ "$(basename "$old")" = "$KEEP" ] || rm -f "$old"; done
 

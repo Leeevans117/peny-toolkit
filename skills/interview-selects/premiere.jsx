@@ -147,12 +147,13 @@
         if (!p) { notes.push("\"" + it.name + "\" at " + T.fmt(s + offset) + " has no media file; left out."); continue; }
         // ffmpeg can't read .R3D sound: RED clips are read from their attached proxy (as
         // interview-sync does); without one the clip is left out (Arly Kemp, 29 Oct 2026).
+        var media = p; // the clip's own file: Premiere's transcript belongs to it, not to its proxy
         if (/\.r3d$/i.test(p)) {
           var px = "";
           try { if (it.projectItem.hasProxy && it.projectItem.hasProxy()) px = String(it.projectItem.getProxyPath() || ""); } catch (eX) {}
           if (px) p = px;
         }
-        out.push({ path: p, inPoint: inPt, start: cs + offset, end: ce + offset, name: String(it.name), track: tracks[k] + 1, depth: depth });
+        out.push({ path: p, media: media, inPoint: inPt, start: cs + offset, end: ce + offset, name: String(it.name), track: tracks[k] + 1, depth: depth });
       }
     }
   }

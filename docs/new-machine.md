@@ -181,3 +181,20 @@ Log: `~/Library/Logs/PenyToolkit-update.log` (auto-commit: `~/Library/Logs/PenyT
 Update now by hand: `~/PenyToolkit/com.peny.toolkit/auto-update.sh`. Turn the hourly
 update off: `launchctl bootout gui/$(id -u)/com.peny.toolkit.update`. Turn auto-commit
 off: `launchctl bootout gui/$(id -u)/com.peny.toolkit.autocommit`.
+
+## Health check (11 Dec 2026)
+
+The panel checks this Mac 5 s after it opens and every 5 minutes (core/health.js) and shows "N problems on this Mac (click)" under the V number when something is wrong. Click it for the list and the fix for each. It checks: ffmpeg, python3 with numpy, whisper-cli, Ollama, the two whisper models, the Ollama model Find answers uses (read from skills/interview-selects/pipeline.js), and whether this Mac is taking updates: an installer Mac behind the office server; a checkout on a branch other than main, with uncommitted changes, behind or ahead of origin/main; the office server behind GitHub (the Mac Studio publishes only while its panel is open). REDline missing and the office server not connected are notes only. Every change of result is written to the Log tab.
+
+## Peny Transcripts add-on (11 Dec 2026)
+
+Lets Find answers use Premiere's own transcript instead of whisper. Nobody installs it by hand
+(Lee: "attached within the main install or an update"): `uxp/install-addon.sh` packages
+uxp/peny-transcripts as a .ccx and runs Adobe's command-line installer (UPIA, from the Creative
+Cloud app) when the add-on is new or changed. It runs from install-toolkit.sh (fresh install and
+every office-server update) and from install.sh (developer Macs). Marker
+~/.peny-toolkit/uxp-addon.version, log ~/Library/Logs/PenyToolkit-addon.log. Premiere loads it
+after a restart. The health check notes when it is not running.
+Unverified on a real Mac: whether UPIA asks for an admin password, and whether Premiere starts
+the add-on without its panel being opened once (Window > UXP Plugins > Peny Transcripts).
+publish-release.sh also puts "Peny Transcripts.ccx" on the office server as a manual fallback.

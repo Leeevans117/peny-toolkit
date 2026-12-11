@@ -28,6 +28,11 @@ elif commit="$(git -c safe.directory='*' -C "$SRC" rev-parse --short HEAD 2>/dev
     "$v" "$major" "$base" "$commit" "$tree" "$clean" "$SRC" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DEST/VERSION.json"
 fi
 
+# Premiere add-on for Find answers (Peny Transcripts): installed with Adobe's installer when
+# it is new or changed; its one line goes to ~/Library/Logs/PenyToolkit-addon.log only, so
+# this script still prints one line. install-toolkit.sh runs it itself (PENY_NO_ADDON=1).
+[ -n "${PENY_NO_ADDON:-}" ] || [ ! -x "$SRC/uxp/install-addon.sh" ] || "$SRC/uxp/install-addon.sh" >/dev/null 2>&1
+
 mkdir -p "$HOOK"
 # loader.js touches loader-alive every second; nothing in the last 5 s means no panel
 # is open (the new copy loads when it is opened).
