@@ -123,6 +123,14 @@ function check(extRoot, home, cb) {
       });
     });
   });
+  // Premiere's own transcripts reach Find answers through the Peny Transcripts add-on
+  // (uxp/peny-transcripts): without it, whisper is used (works, just slower).
+  jobs.push(function (done) {
+    readJson("/tmp/peny-toolkit/premiere-transcripts/alive.json", function (a) {
+      if (!a || !a.at || Date.now() - a.at > 60000) notes.push("The Peny Transcripts add-on is not running, so Find answers makes its own transcript (whisper). To use Premiere's: double-click \"Peny Transcripts.ccx\" in /Volumes/ampdata/Peny/Claude/PenyToolkit once, restart Premiere, then Window > UXP Plugins > Peny Transcripts.");
+      done();
+    });
+  });
   jobs.push(function (done) {
     firstExisting(REDLINE, function (p) {
       if (!p) notes.push("REDline is not installed: RED proxies and RED sound for Sync need it (install REDCINE-X PRO).");

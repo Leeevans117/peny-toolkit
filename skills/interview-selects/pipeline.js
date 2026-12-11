@@ -748,4 +748,4 @@ function selectsByLabels(lines, opts, progress) {
   });
 }
 
-module.exports = { selectsByLabels: selectsByLabels, pickModel: pickModel, wantedModels: function () { return [MODEL, FALLBACK]; }, model: function () { return MODEL; }, PARALLEL: PARALLEL, readTranscript: readTranscript, selects: selects, group: group, themes: themes, brief: brief, cleanOutline: cleanOutline, windows: windows, tc: tc, MODEL: MODEL };
+module.exports = { readWavDb: readWavDb, speechThreshold: speechThreshold, selectsByLabels: selectsByLabels, pickModel: pickModel, wantedModels: function () { return [MODEL, FALLBACK]; }, model: function () { return MODEL; }, PARALLEL: PARALLEL, readTranscript: readTranscript, selects: selects, group: group, themes: themes, brief: brief, cleanOutline: cleanOutline, windows: windows, tc: tc, MODEL: MODEL };

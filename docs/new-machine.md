@@ -185,3 +185,7 @@ off: `launchctl bootout gui/$(id -u)/com.peny.toolkit.autocommit`.
 ## Health check (11 Dec 2026)
 
 The panel checks this Mac 5 s after it opens and every 5 minutes (core/health.js) and shows "N problems on this Mac (click)" under the V number when something is wrong. Click it for the list and the fix for each. It checks: ffmpeg, python3 with numpy, whisper-cli, Ollama, the two whisper models, the Ollama model Find answers uses (read from skills/interview-selects/pipeline.js), and whether this Mac is taking updates: an installer Mac behind the office server; a checkout on a branch other than main, with uncommitted changes, behind or ahead of origin/main; the office server behind GitHub (the Mac Studio publishes only while its panel is open). REDline missing and the office server not connected are notes only. Every change of result is written to the Log tab.
+
+## Peny Transcripts add-on (11 Dec 2026)
+
+Lets Find answers use Premiere's own transcript instead of whisper. Once per Mac: double-click "Peny Transcripts.ccx" in /Volumes/ampdata/Peny/Claude/PenyToolkit (the build Mac publishes it with every release; Creative Cloud warns that it is not from the Marketplace: Install), restart Premiere, then Window > UXP Plugins > Peny Transcripts and dock it in the workspace (it must be open to answer). If the double-click does not work, load the folder uxp/peny-transcripts with Adobe's UXP Developer Tool. The health check notes when it is not running. Unverified on a real Mac.
