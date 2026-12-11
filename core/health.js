@@ -127,7 +127,7 @@ function check(extRoot, home, cb) {
   // (uxp/peny-transcripts): without it, whisper is used (works, just slower).
   jobs.push(function (done) {
     readJson("/tmp/peny-toolkit/premiere-transcripts/alive.json", function (a) {
-      if (!a || !a.at || Date.now() - a.at > 60000) notes.push("The Peny Transcripts add-on is not running, so Find answers makes its own transcript (whisper). To use Premiere's: double-click \"Peny Transcripts.ccx\" in /Volumes/ampdata/Peny/Claude/PenyToolkit once, restart Premiere, then Window > UXP Plugins > Peny Transcripts.");
+      if (!a || !a.at || Date.now() - a.at > 60000) notes.push("The Peny Transcripts add-on is not running, so Find answers makes its own transcript (whisper). Updates install it by themselves (see ~/Library/Logs/PenyToolkit-addon.log); after that restart Premiere, and if it still doesn't start, open Window > UXP Plugins > Peny Transcripts once.");
       done();
     });
   });

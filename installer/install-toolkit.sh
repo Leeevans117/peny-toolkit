@@ -108,13 +108,23 @@ if [ $DEV = 1 ] && [ $PANEL_FROM_RELEASE = 0 ]; then
   done_ "developer Mac: the panel comes from $DEVREPO (its install.sh), left as it is"
 else
   mkdir -p "$(dirname "$CEP_DEST")"
-  out="$("$P/panel/install.sh" 2>&1)"; code=$?
+  out="$(PENY_NO_ADDON=1 "$P/panel/install.sh" 2>&1)"; code=$?
   case $code in
     0) done_ "panel installed and the open panel reloaded ($out)" ;;
     2) done_ "panel installed; the open panel reloads when its current job finishes ($out)" ;;
     3) done_ "panel installed in $CEP_DEST" ;;
     *) todo "panel install failed: $out" ;;
   esac
+fi
+
+# Premiere add-on that lets Find answers use Premiere's own transcript (11 Dec 2026): put in
+# by Adobe's installer here, on a fresh install and with every update, so nobody double-clicks
+# anything. Skipped when this version is already in.
+if [ -n "$SANDBOX" ]; then
+  done_ "test run: would install the Peny Transcripts add-on"
+elif [ -x "$P/panel/uxp/install-addon.sh" ]; then
+  a="$("$P/panel/uxp/install-addon.sh")"
+  case "$a" in *NOT*) todo "$a (Find answers uses whisper until then)" ;; *) done_ "$a" ;; esac
 fi
 
 if [ $UPDATE = 0 ]; then

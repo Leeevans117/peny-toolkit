@@ -188,4 +188,13 @@ The panel checks this Mac 5 s after it opens and every 5 minutes (core/health.js
 
 ## Peny Transcripts add-on (11 Dec 2026)
 
-Lets Find answers use Premiere's own transcript instead of whisper. Once per Mac: double-click "Peny Transcripts.ccx" in /Volumes/ampdata/Peny/Claude/PenyToolkit (the build Mac publishes it with every release; Creative Cloud warns that it is not from the Marketplace: Install), restart Premiere, then Window > UXP Plugins > Peny Transcripts and dock it in the workspace (it must be open to answer). If the double-click does not work, load the folder uxp/peny-transcripts with Adobe's UXP Developer Tool. The health check notes when it is not running. Unverified on a real Mac.
+Lets Find answers use Premiere's own transcript instead of whisper. Nobody installs it by hand
+(Lee: "attached within the main install or an update"): `uxp/install-addon.sh` packages
+uxp/peny-transcripts as a .ccx and runs Adobe's command-line installer (UPIA, from the Creative
+Cloud app) when the add-on is new or changed. It runs from install-toolkit.sh (fresh install and
+every office-server update) and from install.sh (developer Macs). Marker
+~/.peny-toolkit/uxp-addon.version, log ~/Library/Logs/PenyToolkit-addon.log. Premiere loads it
+after a restart. The health check notes when it is not running.
+Unverified on a real Mac: whether UPIA asks for an admin password, and whether Premiere starts
+the add-on without its panel being opened once (Window > UXP Plugins > Peny Transcripts).
+publish-release.sh also puts "Peny Transcripts.ccx" on the office server as a manual fallback.
