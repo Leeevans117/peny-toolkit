@@ -181,3 +181,7 @@ Log: `~/Library/Logs/PenyToolkit-update.log` (auto-commit: `~/Library/Logs/PenyT
 Update now by hand: `~/PenyToolkit/com.peny.toolkit/auto-update.sh`. Turn the hourly
 update off: `launchctl bootout gui/$(id -u)/com.peny.toolkit.update`. Turn auto-commit
 off: `launchctl bootout gui/$(id -u)/com.peny.toolkit.autocommit`.
+
+## Health check (11 Dec 2026)
+
+The panel checks this Mac 5 s after it opens and every 5 minutes (core/health.js) and shows "N problems on this Mac (click)" under the V number when something is wrong. Click it for the list and the fix for each. It checks: ffmpeg, python3 with numpy, whisper-cli, Ollama, the two whisper models, the Ollama model Find answers uses (read from skills/interview-selects/pipeline.js), and whether this Mac is taking updates: an installer Mac behind the office server; a checkout on a branch other than main, with uncommitted changes, behind or ahead of origin/main; the office server behind GitHub (the Mac Studio publishes only while its panel is open). REDline missing and the office server not connected are notes only. Every change of result is written to the Log tab.

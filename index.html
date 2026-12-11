@@ -160,6 +160,10 @@
     #ver { flex: none; margin-top: -4px; padding: 0 12px 2px; text-align: right; font-size: var(--fs-xs); font-weight: 600; line-height: 1.2; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
     #ver:empty { display: none; }
     #ver.changes { color: var(--warn); }
+    #health { flex: none; padding: 0 12px 2px; text-align: right; font-size: var(--fs-xs); font-weight: 600; line-height: 1.2; color: var(--warn); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #health:empty { display: none; }
+    #health-details { display: none; flex: none; margin: 0 12px 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-size: var(--fs-xs); line-height: 1.35; color: var(--dim); white-space: pre-wrap; user-select: text; }
+    #health-details.open { display: block; }
 
     /* State chip: Ready / Running / Rendering / Paused / Failed */
     .chip { display: inline-flex; align-items: center; gap: 6px; height: calc(var(--fs) + 9px); padding: 0 9px; border-radius: 999px; flex: 0 1 auto; min-width: 0;
@@ -446,6 +450,9 @@
     </div>
   </header>
   <div class="ver" id="ver"></div>
+  <!-- Health check (core/health.js, Lee 11 Dec 2026): what this Mac is missing, or why it is not taking updates. Click for details. -->
+  <div id="health" title="Click for details"></div>
+  <pre id="health-details"></pre>
 
   <div id="work">
     <div id="main">

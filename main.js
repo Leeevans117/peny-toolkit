@@ -1381,6 +1381,36 @@ function startVersion() {
   versionShow = show;
 }
 
+// ---- Health check (core/health.js, Lee 11 Dec 2026) ----
+// When the panel opens (after 5 s, so it never slows the start) and every 5 minutes: shows
+// "N problems on this Mac" under the version when a program or AI model a button needs is
+// missing, or this Mac / the office server is not taking updates. Click for the list.
+var healthTimer = null, healthLast = null, healthRun = null;
+function startHealth() {
+  var health = nodeRequire(path.join(extRoot, "core", "health.js"));
+  var el = document.getElementById("health"), box = document.getElementById("health-details"), pending = false;
+  if (!el || !box) return;
+  el.addEventListener("click", function () { box.classList.toggle("open"); });
+  function run() {
+    if (pending) return;
+    pending = true;
+    health.check(extRoot, os.homedir(), function (h) {
+      pending = false;
+      var text = health.summary(h), list = health.details(h);
+      el.textContent = text ? text + " (click)" : "";
+      box.textContent = list;
+      if (!text) box.classList.remove("open");
+      if (list !== healthLast) {
+        log(text ? "Health check: " + text + "\n" + list : "Health check: all programs and models found, updates OK" + (h.notes.length ? "\n" + list : ""), text ? "warn" : undefined);
+        healthLast = list;
+      }
+    });
+  }
+  healthRun = run;
+  setTimeout(run, 5000);
+  healthTimer = setInterval(run, 5 * 60 * 1000);
+}
+
 // ---- Check for updates button (Lee, 2 Dec 2026) ----
 // Runs the update scripts now (core/updater.js checkNow) and says what happened on the
 // version line. An update that installs soft-reloads the panel, which shows the new V.
@@ -1421,6 +1451,7 @@ function checkForUpdates() {
     else msg = "Up to date: " + label;
     log("Check for updates: " + msg);
     say(msg);
+    if (healthRun) healthRun();
   });
 }
 
@@ -1445,6 +1476,7 @@ var startError = null;
     hookTimer = setInterval(pollHook, HOOK_POLL_MS);
     updates = nodeRequire(path.join(extRoot, "core", "updater.js")).start({ log: log, isBusy: isBusy });
     startVersion();
+    startHealth();
     document.getElementById("status").textContent = skills.filter(function (s) { return !s.hidden; }).length + " apps";
     log("Panel open (instance " + INSTANCE_ID + "), " + skills.length + " skills: " + skills.map(function (s) { return s.id; }).join(", "));
   } catch (e) {
@@ -1475,6 +1507,7 @@ function stop() {
   flipEnd();
   if (updates) { updates.stop(); updates = null; }
   if (versionTimer) { clearInterval(versionTimer); versionTimer = null; }
+  if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }
   skills = [];
 }
 

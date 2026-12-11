@@ -290,8 +290,17 @@ module.exports = function (api) {
     var t0 = Date.now(), scan, dir, answers, questions = [], themes = [], stats, server = null, times = {};
     function lap(k) { times[k] = Math.round((Date.now() - t0) / 1000); }
     if (params.reuse) return markOnly(params.reuse, params);
-    api.status("Reading the sequence's audio…");
-    return api.evalSkill({ action: "scan", track: params.track || "", sequenceId: params.sequenceId }).then(function (r) {
+    // The AI model is checked first, before minutes of audio export and transcript: a Mac
+    // without it used to run to the end and put one "Answer" marker on (Lee, 11 Dec 2026).
+    api.status("Checking the local AI model…");
+    return startOllama(ollama).then(function (child) {
+      server = child;
+      return pipeline.pickModel();
+    }).then(function (model) {
+      api.log("Interview Selects: model " + model);
+      api.status("Reading the sequence's audio…");
+      return api.evalSkill({ action: "scan", track: params.track || "", sequenceId: params.sequenceId });
+    }).then(function (r) {
       if (!r.ok) throw { stop: r.error };
       scan = r.details;
       var safe = String(scan.sequence || "sequence").replace(/[^A-Za-z0-9 _-]+/g, "").replace(/\s+/g, "_").slice(0, 60);
@@ -310,11 +319,10 @@ module.exports = function (api) {
       var lines = pipeline.readTranscript(json);
       if (lines.length < 5) throw { stop: "Whisper heard almost no speech (" + lines.length + " lines). Check the audio track." };
       api.status("Starting the local AI model…");
+      // Ollama is started again if it stopped during the transcript (it is left running when
+      // it was already up); the model was picked at the start.
       return startOllama(ollama).then(function (child) {
-        server = child;
-        return pipeline.pickModel();
-      }).then(function (model) {
-        api.log("Interview Selects: model " + model);
+        if (child) server = child;
         var w0 = Date.now();
         return pipeline.selectsByLabels(lines, { who: (params.name || "").trim(), wav: path.join(dir, "interview.wav") }, function (i, n, w) {
           if (cancelled) throw { stop: "Cancelled." };
