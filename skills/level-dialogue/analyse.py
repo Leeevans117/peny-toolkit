@@ -1,73 +1,244 @@
 """Level Dialogue measuring and planning. numpy + ffmpeg only.
-plan(wav, clips): clips [{id,a,b}] in sequence seconds -> per clip:
-  delta dB to add to the clip's Volume (all its keyframes move by the same amount),
-  or action 'marker' (needs more than +15 dB) / 'skip' (silent)."""
+
+Levels speech, not peaks (Lee, 12 Dec 2026: "level through the whole clip, not just dipping
+the loud parts; raise the quiet parts only where someone is definitely talking").
+
+Speech: a 100 ms frame of a clip counts as speech when all of these hold (as Duck Music's
+detect.py): momentary loudness (EBU R128 M, 400 ms) at least FLOOR_UP dB over the noise floor
+(the clip's own 10th percentile of M, or FLOOR_BELOW dB under its median if lower), at least
+VOICE_SHARE of its energy (averaged over 0.5 s) in 300-3400 Hz (of what is above 200 Hz:
+wireless mics carry rumble), and Silero VAD (speech.py, on the clip at a fixed level) at
+VAD_MIN or more. Speech frames closer than MERGE_GAP s are joined; bits under MIN_REGION s drop.
+
+plan(wav, clips) -> per clip:
+  - loudness: the clip's speech loudness (energy mean of M over its speech frames only, so
+    pauses, room tone and the odd shout do not move it);
+  - want: dB that brings it to TARGET; delta (Volume change) and boost (our Amplify) share it
+    (split): Volume up to +15 dB, the rest in Amplify up to BOOST_MAX;
+  - keys (clips Lee has not keyframed, ride=True): a few Volume keys evening the clip out
+    phrase by phrase. A phrase is speech between pauses of PHRASE_GAP s or more, long ones cut
+    into pieces of about CHUNK s. Each phrase moves by (clip speech loudness - its own), within
+    -CUT_MAX..+RAISE_MAX dB; moves under DEADBAND dB are left at 0; neighbours within STEP dB
+    share one value. A loud word whose peak would pass PEAK_MAX dBFS pulls its own phrase down,
+    never the clip. In a pause of LONG_PAUSE s or more a raise goes back to 0 (room tone is
+    never raised); shorter pauses hold, and the ramp to the next value sits in the pause.
+  - action 'skip' (silent) or 'nospeech' (no speech found: left as it is, marked to check).
+"""
 import json, os, re, subprocess, sys, tempfile
 import numpy as np
-TARGET, MAXV = -18.0, 15.0
-PEAK_LO, PEAK_HI = -8.95, -6.05
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+TARGET, MAXV = -20.0, 15.0     # speech loudness (LUFS, momentary, speech frames only)
+BOOST_MAX = 24.0          # most our Amplify adds (its slider goes to about +48 dB)
+PEAK_MAX = -1.0           # clipping guard only: a phrase whose peak would pass this comes down (that phrase only)
+SR, HOP = 16000, 0.1
+FLOOR_PCT, FLOOR_UP, FLOOR_BELOW = 10, 6.0, 12.0
+VOICE, VOICE_SHARE, VOICE_SMOOTH, VAD_MIN = (300.0, 3400.0), 0.5, 5, 0.5
+QUIET = -85.0             # LUFS: below this a frame is digital silence, never speech
+VOICE_FROM = 200.0        # wireless mics carry rumble below this; it does not count against the voice band
+MERGE_GAP, MIN_REGION = 0.3, 0.3
+PHRASE_GAP, CHUNK, MIN_PHRASE = 0.5, 4.0, 0.6
+CLIP_DEADBAND = 1.0       # dB: a clip this close to TARGET is not moved (the panel's check uses the same)
+RAISE_MAX, CUT_MAX, DEADBAND, STEP = 9.0, 6.0, 2.0, 1.5
+LONG_PAUSE, RAMP, EDGE = 1.0, 0.15, 0.25
 
 def momentary(wav, ffmpeg='ffmpeg'):
+    """(t, M): t = end of each 400 ms window, every 100 ms."""
     with tempfile.TemporaryDirectory() as d:
         subprocess.run([ffmpeg,'-v','error','-i',os.path.abspath(wav),'-af',
             'ebur128=metadata=1,ametadata=mode=print:key=lavfi.r128.M:file=m.txt','-f','null','-'],cwd=d,check=True)
-        s=open(os.path.join(d,'m.txt')).read()
+        with open(os.path.join(d,'m.txt')) as f: s=f.read()
     t=np.array(re.findall(r'pts_time:([\d.]+)',s),float)
     m=np.array(re.findall(r'r128\.M=(-?[\w.]+)',s),float)
     return t, np.where(np.isfinite(m),m,-120.0)
 
-def loudness(t,m,a,b):
-    v=m[(t-0.3>=a)&(t+0.1<=b)]
-    if not len(v) or v.max()<-70: return None
-    v=v[v>=v.max()-10]
-    return float(10*np.log10(np.mean(10**(v/10))))
+def decode(wav, a, b, ffmpeg, rate, ch):
+    r=subprocess.run([ffmpeg,'-v','error','-ss','%.4f'%a,'-t','%.4f'%(b-a),'-i',wav,'-ac',str(ch),'-ar',str(rate),
+        '-f','f32le','-'],capture_output=True,check=True).stdout
+    return np.frombuffer(r,np.float32)
 
-def true_peak(wav,a,b,ffmpeg='ffmpeg'):
-    raw=subprocess.run([ffmpeg,'-v','error','-ss',str(a),'-t',str(b-a),'-i',wav,'-af','aresample=192000',
-        '-f','f32le','-ac','2','-'],capture_output=True,check=True).stdout
-    x=np.abs(np.frombuffer(raw,np.float32))
-    return None if not len(x) or x.max()<=0 else float(20*np.log10(x.max()))
+def frame_m(t, m, a, n):
+    """M centred on each frame k of a clip (a+k*0.1 .. +0.1): the window ending 0.15 s after."""
+    if not len(t): return np.full(n,-120.0)
+    want=a+np.arange(n)*HOP+0.25
+    i=np.clip(np.searchsorted(t,want-1e-6),0,len(t)-1)
+    return m[i]
 
-def b_a(c): return c['b']-c['a']
+def voice_share(x, n):
+    L=int(SR*HOP); fr=np.zeros((n,L),np.float32); k=min(n,len(x)//L)
+    fr[:k]=x[:k*L].reshape(k,L)
+    spec=np.abs(np.fft.rfft(fr*np.hanning(L),axis=1))**2; f=np.fft.rfftfreq(L,1.0/SR)
+    share=spec[:,(f>=VOICE[0])&(f<=VOICE[1])].sum(axis=1)/(spec[:,f>=VOICE_FROM].sum(axis=1)+1e-20)
+    # 'same' returns max(n, VOICE_SMOOTH) values: a clip under 0.5 s (a sliver left by In to Out,
+    # Lee's Ep 2 run 12 Dec) got 5 for 3 frames. Centre the full convolution on the n frames.
+    full=np.convolve(share,np.ones(VOICE_SMOOTH)/VOICE_SMOOTH,mode='full'); o=(VOICE_SMOOTH-1)//2
+    return full[o:o+n]
 
-def rides(t,m,a,b,base):
-    """Lift quiet stretches: [[seconds into clip, Volume dB]] around a flat level of base dB."""
-    k=(t-0.3>=a)&(t+0.1<=b); tc=t[k]-0.1; v=m[k]; keys=[]
-    if not len(v): return keys
-    L=loudness(t,m,a,b); speech=v>=v.max()-12; lift=np.zeros(len(v))
-    for i in range(len(v)):
-        w=slice(max(0,i-5),i+6); s=v[w][speech[w]]
-        if speech[i] and len(s)>=3:
-            d=L-10*np.log10(np.mean(10**(s/10)))
-            if d>3: lift[i]=max(0,min(d-1,6,MAXV-base))
-    i=0
-    while i<len(v):
-        if lift[i]<=0: i+=1; continue
-        j=i
-        while j<len(v) and lift[j]>0: j+=1
-        if (j-i)*0.1>=0.6:
-            g=float(np.median(lift[i:j])); s0=max(tc[i]-a,0.25); s1=min(tc[j-1]-a,b-a-0.25)
-            if s1-s0>=0.4 and (not keys or s0-0.2>keys[-1][0]):
-                keys+=[[round(s0-0.2,2),round(base,2)],[round(s0,2),round(base+g,2)],[round(s1,2),round(base+g,2)],[round(s1+0.2,2),round(base,2)]]
-        i=j
-    return keys
+def vad(x, n):
+    import speech
+    if not len(x) or np.abs(x).max()<1e-5: return np.zeros(n)
+    p=speech.probs(x*min(0.5/np.abs(x).max(),100))
+    if not len(p): return np.zeros(n)
+    k=np.minimum(((np.arange(len(p))+0.5)*512/SR/HOP).astype(int),n-1)
+    out=np.zeros(n); np.maximum.at(out,k,p)
+    return out
+
+def runs(mask, gap, minlen):
+    """Frame mask -> [[k0, k1)] runs joined across gaps under `gap` s, shorter than minlen s dropped."""
+    out=[]; k=0; n=len(mask)
+    while k<n:
+        if not mask[k]: k+=1; continue
+        j=k
+        while j<n and mask[j]: j+=1
+        if out and (k-out[-1][1])*HOP<gap-1e-9: out[-1][1]=j
+        else: out.append([k,j])
+        k=j
+    return [r for r in out if (r[1]-r[0])*HOP>=minlen-1e-9]
+
+def emean(v): return float(10*np.log10(np.mean(10**(np.asarray(v)/10)))) if len(v) else None
+
+def measure(wav, t, m, a, b, ffmpeg):
+    """Speech frames of a clip: dict(n, speech mask, M per frame, peak dBFS per frame, floor)."""
+    n=max(1,int(round((b-a)/HOP)))
+    mf=frame_m(t,m,a,n)
+    # Noise floor from the clip's own frames only, so it moves with the clip's gain and a re-run
+    # finds the same speech (neighbouring clips are levelled too, by different amounts). A clip
+    # that is all speech has no quiet moments: its floor is then taken FLOOR_BELOW under its median.
+    own=mf[mf>QUIET]
+    floor=min(float(np.percentile(own,FLOOR_PCT)),float(np.median(own))-FLOOR_BELOW) if len(own) else -120.0
+    x=decode(wav,a,b,ffmpeg,SR,1)
+    s=decode(wav,a,b,ffmpeg,48000,2)
+    L=int(48000*HOP)*2; pk=np.full(n,-120.0); k=min(n,len(s)//L)
+    if k:
+        mx=np.abs(s[:k*L].reshape(k,L)).max(axis=1); pk[:k]=20*np.log10(np.maximum(mx,1e-9))
+    # Silero hears quiet audio as less speech-like: it gets the clip at one level whatever its gain,
+    # so a re-run finds the same speech.
+    mask=(mf>=floor+FLOOR_UP)&(mf>QUIET)&(voice_share(x,n)>=VOICE_SHARE)&(vad(x*(0.7/max(float(np.abs(x).max()),1e-9)),n)>=VAD_MIN)
+    sp=np.zeros(n,bool)
+    for r0,r1 in runs(mask,MERGE_GAP,MIN_REGION): sp[r0:r1]=True
+    # Merged frames count only where they are loud enough (the joins are pauses between words).
+    sp&=mf>=floor+FLOOR_UP
+    return dict(n=n,speech=sp,m=mf,peak=pk,floor=floor,silent=not len(x) or float(np.abs(x).max())<1e-5)
+
+def phrases(sp):
+    out=[]
+    for k0,k1 in runs(sp,PHRASE_GAP,0.0):
+        span=(k1-k0)*HOP
+        if span>1.5*CHUNK:
+            parts=int(round(span/CHUNK)); edges=np.linspace(k0,k1,parts+1).round().astype(int)
+            out+= [[int(edges[i]),int(edges[i+1])] for i in range(parts)]
+        else: out.append([k0,k1])
+    return out
+
+def ride(ms, base_gain):
+    """[[k0, k1, offset dB]] per phrase, clip speech loudness evened out (see the docstring)."""
+    sp,mf,pk=ms['speech'],ms['m'],ms['peak']
+    Ls=emean(mf[sp]); out=[]
+    for k0,k1 in phrases(sp):
+        Lp=emean(mf[k0:k1][sp[k0:k1]])
+        o=max(-CUT_MAX,min(RAISE_MAX,Ls-Lp))
+        if abs(o)<DEADBAND: o=0.0
+        p=float(pk[k0:k1][sp[k0:k1]].max())+base_gain+o
+        if p>PEAK_MAX: o-=p-PEAK_MAX        # this phrase only
+        out.append([k0,k1,o])
+    # A bit of speech too short to judge on its own takes its neighbour's value.
+    for i,r in enumerate(out):
+        if (r[1]-r[0])*HOP<MIN_PHRASE and len(out)>1:
+            nb=out[i-1] if i>0 else out[i+1]
+            r[2]=min(r[2],nb[2])
+    # Neighbours within STEP dB, not split by a long pause, share one value (time-weighted).
+    merged=[]
+    for r in out:
+        q=merged[-1] if merged else None
+        if q and abs(q[2]-r[2])<STEP and (r[0]-q[1])*HOP<LONG_PAUSE:
+            w0,w1=q[1]-q[0],r[1]-r[0]
+            merged[-1]=[q[0],r[1],(q[2]*w0+r[2]*w1)/(w0+w1)]
+        else: merged.append(list(r))
+    return [[k0,k1,round(o,1)] for k0,k1,o in merged]
+
+def keys_for(segs, dur, base):
+    """Phrase offsets -> [[seconds into clip, Volume dB]]: straight lines, keys only where the
+    level changes. A raise never sits on a pause of LONG_PAUSE s or more; ramps sit in pauses."""
+    if not segs or all(abs(o)<0.05 for _,_,o in segs): return []
+    pts=[]
+    t0,o0=segs[0][0]*HOP,segs[0][2]
+    if t0>=LONG_PAUSE and o0>0: pts+=[(0.0,0.0),(t0-RAMP,0.0),(t0,o0)]
+    else: pts.append((0.0,o0))
+    for (a0,a1,oa),(b0,b1,ob) in zip(segs,segs[1:]):
+        e,s_=a1*HOP,b0*HOP; gap=s_-e
+        if gap>=LONG_PAUSE and max(oa,ob)>0:
+            rest=min(oa,ob,0.0); pts+=[(e,oa),(e+RAMP,rest),(s_-RAMP,rest),(s_,ob)]
+        elif abs(oa-ob)>=0.05:
+            mid=(e+s_)/2; pts+=[(mid-RAMP/2,oa),(mid+RAMP/2,ob)]
+    e,ol=segs[-1][1]*HOP,segs[-1][2]
+    if ol>0 and dur-e>=LONG_PAUSE: pts+=[(e,ol),(e+RAMP,0.0)]
+    pts=[(round(min(max(t,0.0),max(0.0,dur-0.04)),2),round(v,1)) for t,v in pts]
+    clean=[]
+    for p in pts:
+        if clean and p[0]<=clean[-1][0]+1e-6: clean[-1]=p if abs(p[1]-clean[-1][1])>=0.05 else clean[-1]; continue
+        clean.append(p)
+    def d(p,q): return 0 if abs(q[1]-p[1])<0.05 else (1 if q[1]>p[1] else -1)
+    i=1
+    while i<len(clean)-1:   # no key inside a hold, one straight line per ramp
+        if d(clean[i-1],clean[i])==d(clean[i],clean[i+1]): del clean[i]; i=max(1,i-1)
+        else: i+=1
+    while len(clean)>1 and abs(clean[-1][1]-clean[-2][1])<0.05: clean.pop()
+    while len(clean)>1 and abs(clean[0][1]-clean[1][1])<0.05: clean.pop(0)   # Premiere holds the first key's value before it
+    if len(set(v for _,v in clean))<=1: return []
+    return [[t,round(base+v,2)] for t,v in clean]
+
+def split(maxv, boost, want, vmax=MAXV):
+    """Shares a change of `want` dB between Volume (its top now maxv) and our Amplify (boost dB
+    now, 0 if none): Volume first up to vmax (+15 dB less the biggest ride raise), the rest in
+    Amplify up to BOOST_MAX. An existing boost goes down first when less is needed, so boosts
+    never stack. -> (Volume delta, new boost or None, dB still short)."""
+    total = maxv + boost + want
+    v = min(total, vmax)
+    b = total - v
+    if boost <= 0 and b < 0.1: return round(v - maxv, 2), None, 0.0
+    short = max(0.0, b - BOOST_MAX)
+    b = min(b, BOOST_MAX)
+    return round(v - maxv, 2), round(b, 2), round(short, 1)
 
 def plan(wav, clips, ffmpeg='ffmpeg'):
-    """clips may carry 'maxv': the clip's highest Volume value now, in dB (0 if untouched)."""
+    """clips may carry 'maxv': the clip's highest Volume value now, in dB (0 if untouched),
+    'boost': our Amplify on it now (dB), 'ride': True to add phrase keys. The render includes both."""
     t,m=momentary(wav,ffmpeg); out=[]
     for c in clips:
-        L=loudness(t,m,c['a'],c['b']); P=true_peak(wav,c['a'],c['b'],ffmpeg)
-        r=dict(c,loudness=L,peak=P)
-        if L is None or P is None: r['action']='skip'
-        else:
-            g=TARGET-L; p=P+g
-            delta=g+min(max(-3.0,PEAK_LO-p),PEAK_HI-p)
-            top=c.get('maxv',0.0)+delta
-            if top>MAXV: r.update(action='marker',short_by=round(top-MAXV,1))
-            else:
-                r.update(action='set',delta=round(delta,2),keys=[])
-                if c.get('ride') and b_a(c)>=3: r['keys']=rides(t,m,c['a'],c['b'],c.get('maxv',0.0)+delta)
+        a,b=c['a'],c['b']; r=dict(c)
+        ms=measure(wav,t,m,a,b,ffmpeg)
+        if ms['silent']: r.update(action='skip',loudness=None,peak=None); out.append(r); continue
+        sp=ms['speech']; r['speechShare']=round(float(sp.mean()),2)
+        if sp.sum()*HOP<0.5:
+            r.update(action='nospeech',loudness=None,peak=round(float(ms['peak'].max()),1)); out.append(r); continue
+        Ls=emean(ms['m'][sp]); want=TARGET-Ls
+        segs=ride(ms,want) if c.get('ride') and b-a>=3 else []
+        if segs and max(o for _,_,o in segs)-min(o for _,_,o in segs)<0.05:
+            want+=segs[0][2]; segs=[]       # one value throughout: that is just the clip's level
+        if not segs:                        # no rides to hold a loud word down: the whole clip stops short
+            want=min(want,PEAK_MAX-float(ms['peak'].max()))
+        if abs(want)<CLIP_DEADBAND: want=0.0    # within 1 dB: the clip stays where it is
+        up=max([s[2] for s in segs]+[0.0])
+        maxv=c.get('maxv',0.0)
+        if c.get('noBoost'):                # In to Out only, clip crossing an edge: Amplify is the whole clip, so Volume only
+            dv=round(min(want,MAXV-up-maxv),2); boost=None; short=round(max(0.0,want-dv),1)
+        else: dv,boost,short=split(maxv,c.get('boost') or 0.0,want,MAXV-up)
+        base=maxv+dv
+        keys=keys_for(segs,b-a,base)
+        r.update(action='set',loudness=round(Ls,1),peak=round(float(ms['peak'].max()),1),want=round(want,2),
+                 delta=dv,boost=boost,keys=keys,phrases=len(segs))
+        if short>0: r['short_by']=short
         out.append(r)
+    return out
+
+def check(wav, clips, ffmpeg='ffmpeg'):
+    """After applying: each clip's speech loudness and peak (dBFS) in the new render."""
+    t,m=momentary(wav,ffmpeg); out=[]
+    for c in clips:
+        ms=measure(wav,t,m,c['a'],c['b'],ffmpeg); sp=ms['speech']
+        L=emean(ms['m'][sp]) if sp.sum()*HOP>=0.5 else None
+        out.append(dict(c,loudness=None if L is None else round(L,1),peak=None if ms['silent'] else round(float(ms['peak'][sp].max() if sp.any() else ms['peak'].max()),1)))
     return out
 
 if __name__=='__main__':
@@ -78,6 +249,5 @@ if __name__=='__main__':
         out=[]
         for c in j['clips']:
             kind,share=speech.classify(j['wav'],c['a'],c['b'],ff); out.append(dict(c,speech=kind,share=share))
-    else:
-        out=[dict(c,peak=true_peak(j['wav'],c['a'],c['b'],ff)) for c in j['clips']]
+    else: out=check(j['wav'],j['clips'],ff)
     json.dump(out,sys.stdout)
