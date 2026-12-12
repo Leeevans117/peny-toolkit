@@ -38,7 +38,19 @@ one app tile per skill; tapping a tile opens that skill's view (< returns home).
    stroke-width="2.2"/>` and keep the glyph inside x 8-24, y 8-24; drawn on the black Peny
    square, `"tint"` is ignored), `"subtitle"` (home row text; else the description's first
    sentence), `"progress": true` (the app reports its own progress; every other app gets
-   a bar timed from its past runs in the History).
+   a bar timed from its past runs on every Mac, see Timings below).
+   Timings (12 Dec 2026, `core/timings.js`): every run is logged with its steps, job size,
+   the Mac (chip, cores, RAM, Premiere and Toolkit version) and where the sequence's media
+   is (office server / other drive / this Mac, % with proxies), to
+   `~/.peny-toolkit/timings.jsonl` and then `/Volumes/ampdata/Peny/Claude/PenyToolkit/timings/<mac>.jsonl`
+   (copied later if the server is not mounted). Each Mac reads every Mac's file and learns
+   fixed + per-item seconds per step (newest runs count most, borrows other Macs' times
+   scaled by its speed). StepTask apps get their step times from it; every other app's
+   status lines (names and numbers taken out) become its steps. Size: StepTask size, else
+   the app's progress total, else the active sequence's clips (minutes for sound and
+   interview apps, `SIZE_BY_MINUTES` in main.js). A run over 1.5x (and 20 s over) what was
+   expected is marked "Nx usual" in the History. The log pane's Timings tab lists each
+   button per Mac. Offline tests: `node tools/timings-test/timings.test.js`.
    Each action can have `"style": "primary" | "secondary" | "danger"` (white, grey,
    red outline) and `"prompts"` (folders asked for on click, each with an `"explain"` sheet).
    UI rules (Lee, 30 Oct 2026): home is the dashboard of tiles on the black-to-white fade;

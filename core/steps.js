@@ -12,6 +12,11 @@
  * the finished ones ran over or under. Ticks every second; the result has the same
  * shape as JobPool.progress() so the panel draws it the same way (unit "steps", one
  * entry in eta.jobs for the step running).
+ *
+ * Learning on every Mac (core/timings.js, 12 Dec 2026): while the panel runs a button it
+ * sets StepTask.context. A step's expected time then comes from every Mac's runs of that
+ * step (this Mac's speed and job size counted in), and the run's step times go into the
+ * shared timings log when it ends. Without a context (tests, old panels) it works as before.
  */
 var fs = require("fs");
 var path = require("path");
@@ -23,11 +28,17 @@ function StepTask(opts) {
   this.onProgress = opts.onProgress || function () {};
   var hist = {};
   try { if (opts.historyFile) hist = JSON.parse(fs.readFileSync(opts.historyFile, "utf-8")).steps || {}; } catch (e) {}
-  var defaults = opts.defaults || {}, size = this.size;
+  var defaults = opts.defaults || {}, size = this.size, ctx = StepTask.context;
+  this.ctx = ctx;
   this.steps.forEach(function (s) {
     var h = hist[s.id] || defaults[s.id] || { a: 2, b: 0 };
     s.a = h.a || 0; s.b = h.b || 0;
     s.expected = Math.max(s.a + s.b * size, 0.5);
+    if (ctx && ctx.estimate) {
+      var e = null;
+      try { e = ctx.estimate(s.id, size, { a: s.a, b: s.b }); } catch (err) {}
+      if (e > 0) s.expected = Math.max(e, 0.5);
+    }
   });
   this.current = -1;
   this.startedAt = Date.now();
@@ -58,6 +69,10 @@ StepTask.prototype.done = function (ok) {
   this.failed = !ok;
   if (this.timer) { clearInterval(this.timer); this.timer = null; }
   if (ok) this._save();
+  if (this.ctx && this.ctx.onDone) {
+    try { this.ctx.onDone({ size: this.size, ok: !!ok, steps: this.steps.filter(function (s) { return s.actual !== undefined; })
+      .map(function (s) { return { id: s.id, label: s.label, s: Math.round(s.actual * 100) / 100 }; }) }); } catch (e) {}
+  }
   this._emit("finished");
 };
 
@@ -112,5 +127,7 @@ StepTask.prototype._save = function () {
     fs.renameSync(this.opts.historyFile + ".tmp", this.opts.historyFile);
   } catch (e) {}
 };
+
+StepTask.context = null;
 
 module.exports = { StepTask: StepTask };

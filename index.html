@@ -201,6 +201,13 @@
     .ok { color: var(--text) !important; } .err { color: var(--red) !important; } .warn { color: var(--faint) !important; }
 
     #history { flex: 1; min-height: 0; overflow-y: auto; }
+    #timings { flex: 1; min-height: 0; overflow-y: auto; -webkit-user-select: text; user-select: text; }
+    .trow { display: grid; grid-template-columns: minmax(90px, 30%) minmax(0, 1fr); gap: 0 8px; padding: 4px 10px; border-bottom: 1px solid var(--line-soft); font-size: var(--fs-xs); align-items: baseline; }
+    .trow.thead { display: block; font-weight: 600; font-size: var(--fs-s); padding-top: 8px; }
+    .trow .tmac { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .trow.me .tmac { color: inherit; font-weight: 600; }
+    .trow .tbits { font-family: var(--mono); color: var(--dim); }
+    .tslow { color: var(--red); font: var(--fs-xs) var(--mono); font-weight: 600; }
     .hrow { display: grid; grid-template-columns: 16px 64px minmax(0, 1fr); gap: 0 8px; padding: 5px 10px; border-bottom: 1px solid var(--line-soft); align-items: baseline; }
     .hrow .hmark { color: var(--live); text-align: center; }
     .hrow.fail .hmark { color: var(--red); }
@@ -475,11 +482,13 @@
       <div class="auxbar">
         <button class="tab on" data-tab="log" title="Log (H toggles)">Log</button>
         <button class="tab" data-tab="history" title="History of runs (H)">History <span id="hist-count" class="num"></span></button>
+        <button class="tab" data-tab="timings" title="How long each button takes on each Mac">Timings</button>
         <span class="grow"></span>
         <span class="hint" id="aux-hint"></span>
       </div>
       <div id="log"></div>
       <div id="history" class="hidden"></div>
+      <div id="timings" class="hidden"></div>
     </aside>
   </div>
 
