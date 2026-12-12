@@ -167,7 +167,7 @@ function runAction(skillId, actionId, params, source) {
   var label = skill.name + (skill.actions ? " > " + action.label : "");
   var locks = !action.control && !queued;
   var startedAt = Date.now();
-  if (locks) { running = label; runningSkill = skill.id; runningAction = action.id; startRunTimer(skill, action); setButtons(); }
+  if (locks) { running = label; runningSkill = skill.id; runningAction = action.id; runRecStart(skill, action, label, startedAt, source); startRunTimer(skill, action); setButtons(); }
   log((queued ? "Queue " : "Run ") + label + " (" + source + ") " + JSON.stringify(params || {}), "warn");
 
   var p;
@@ -196,7 +196,9 @@ function runAction(skillId, actionId, params, source) {
     result = result || { ok: false, error: "No result" };
     result.skill = skill.id;
     result.action = action.id;
+    var timed = {};
     if (locks) {
+      try { timed = runRecEnd(result, Date.now() - startedAt) || {}; } catch (e) { log("Timings: " + e.message, "err"); }
       running = null; runningSkill = null; runningAction = null;
       runEnded[skill.id] = { start: startedAt, at: Date.now(), ok: !!result.ok, cancelled: /cancel/i.test(result.error || "") };
       finishRunTimer(skill, result); setButtons(); drawProgress(); drawJobs();
@@ -216,7 +218,7 @@ function runAction(skillId, actionId, params, source) {
     });
     setStatus(skill, result.ok ? result.summary : result.error);
     addHistory({ t: startedAt, ms: Date.now() - startedAt, skill: skill.id, app: skill.name, action: skill.actions ? action.label : "",
-      ok: !!result.ok, text: String((result.ok ? result.summary : result.error) || ""), source: source });
+      ok: !!result.ok, text: String((result.ok ? result.summary : result.error) || ""), source: source, slow: timed.slow || null, expected: timed.expected || null });
     return result;
   });
 }
@@ -276,6 +278,7 @@ function showProgress(p, skill) {
   }
   p.skillId = skill ? skill.id : "proxy-automation";
   p.updatedAt = Date.now();
+  runRecProgress(p);
   tasks[p.skillId] = p;
   var eta = etaText(p);
   var line = (p.title || "Proxy") + " progress: " + progressText(p) + (eta ? " · " + eta : "") +
@@ -388,6 +391,7 @@ function setButtons() {
   drawStates();
 }
 function setStatus(skill, text) {
+  if (running) try { runRecStatus(text); } catch (e) {}
   var el = document.querySelector('.status[data-skill="' + skill.id + '"]');
   if (el) el.textContent = text || "";
   if (runningSkill === skill.id && currentView === skill.id) drawProgress(); // "still working: <step>" under the bar
@@ -1015,12 +1019,15 @@ function pressAction(s, a, getters) {
   chain.then(function (go) { if (go) runAction(s.id, a.id, params, "button"); });
 }
 
-// ---- Run timer: a bar and time left for every run ----
+// ---- Run timer: a bar, steps and time left for every run ----
 // Apps that report their own progress (Proxies, Ingest + proxies, Colour, Sound Pass, Master
 // for YouTube, Selects) keep it: the first report they send stops this timer. Every other
-// run gets this one: the bar moves by how long the same app + button took before (median of
-// the last 5 good runs in the History), held under 95% until the run ends. With no earlier
-// run there is no estimate: the bar shows elapsed time only and says it is learning.
+// run gets this one. Its time comes from the timings learner (core/timings.js: every Mac's
+// runs of the same app + button, with this Mac's speed and the job size counted in), else
+// the median of the last 5 good runs in the History. Its steps are the app's own status
+// lines with names and numbers taken out, in the order the last good run went through them;
+// "3 of 9" in a line moves the bar inside its step. Held under 95% until the run ends. With
+// no earlier run anywhere the bar shows elapsed time only and says it is learning.
 var runTimer = null;
 function pastSeconds(skillId, actionLabel) {
   var t = history.filter(function (h) { return h.ok && h.skill === skillId && (h.action || "") === (actionLabel || "") && h.ms > 0; })
@@ -1028,16 +1035,46 @@ function pastSeconds(skillId, actionLabel) {
   return t.length ? t[Math.floor(t.length / 2)] : null;
 }
 function clockText(sec) { sec = Math.max(0, Math.round(sec)); var m = Math.floor(sec / 60), x = sec % 60; return m + ":" + (x < 10 ? "0" : "") + x; }
+// Expected whole-run time and steps for the run timer, from the learner.
+function timerPlan(r) {
+  var total = null, how = "", place = runRec ? runRec.env.place : "";
+  var e = timings ? timings.estimate(r.skill, r.action, "", r.size, { place: place }) : null;
+  if (e && e.seconds > 0) { total = e.seconds; how = e.how; }
+  else total = pastSeconds(r.skill, r.label);
+  var steps = timings ? timings.learner.stepsOf(r.skill, r.action) : [];
+  var per = steps.map(function (s) { var x = timings.estimate(r.skill, r.action, s.id, r.size, { place: place }); return x && x.seconds > 0 ? x.seconds : 0; });
+  var sum = per.reduce(function (a, v) { return a + v; }, 0);
+  if (total && sum > 0) per = per.map(function (v) { return v * total / sum; }); // steps add up to the run
+  r.expected = total; r.how = how;
+  r.plan = total && sum > 0 ? steps.map(function (s, i) { return { id: s.id, label: s.label, exp: per[i] }; }) : [];
+  r.index = -1;
+  if (runRec && runRec.cur) for (var i = 0; i < r.plan.length; i++) if (r.plan[i].id === runRec.cur.id) r.index = i;
+}
 function runTimerReport(event) {
   var r = runTimer; if (!r) return;
-  var el = (Date.now() - r.at) / 1000, exp = r.expected;
+  var now = Date.now(), el = (now - r.at) / 1000, exp = r.expected;
   var over = event === "finished" || event === "cancelled";
-  var frac = over ? 1 : exp ? Math.min(el / exp, 0.95) : 0;
-  var left = exp ? Math.max(exp - el, 0) : null;
-  var label = (r.label ? r.label + " · " : "") + clockText(el) + " elapsed" +
-    (!exp ? " · first run, learning its time" : el > exp ? " · longer than usual (" + clockText(exp) + ")" : "");
+  var frac = 0, left = null, stepText = "";
+  if (exp && r.plan.length && r.index >= 0 && runRec && runRec.cur) {
+    var before = 0;
+    for (var i = 0; i < r.index; i++) before += r.plan[i].exp;
+    var cur = r.plan[r.index].exp, inStep = (now - runRec.cur.at) / 1000;
+    var f = runRec.cur.frac !== null && runRec.cur.frac !== undefined ? runRec.cur.frac : cur > 0 ? Math.min(inStep / cur, 0.95) : 0.95;
+    var done = Math.min(before + cur * f, exp);
+    // How far behind or ahead of plan the run is, counted in as more of it is done.
+    var k = done > 1 ? Math.min(Math.max(el / done, 0.4), 3) : 1, w = Math.max(done / exp, 0.3);
+    frac = Math.min(done / exp, 0.95);
+    left = Math.max(exp - done, 0) * (1 + (k - 1) * w);
+    stepText = "Step " + (r.index + 1) + " of " + r.plan.length + " · ";
+  } else if (exp) {
+    frac = Math.min(el / exp, 0.95);
+    left = Math.max(exp - el, 0);
+  }
+  if (over) frac = 1;
+  var label = stepText + (r.label ? r.label + " · " : "") + clockText(el) + " elapsed" +
+    (!exp ? " · first run, learning its time" : el > exp && !stepText ? " · longer than usual (" + clockText(exp) + ")" : "");
   var eta = over ? { state: event === "cancelled" ? "cancelled" : "done", jobs: [] } :
-    exp && el <= exp ? { state: "ok", seconds: Math.round(left), finishAt: r.at + exp * 1000, jobs: [{ label: label, fraction: frac, seconds: Math.round(left) }] } :
+    exp && left > 0 ? { state: "ok", seconds: Math.round(left), finishAt: now + left * 1000, jobs: [{ label: label, fraction: frac, seconds: Math.round(left) }] } :
     { state: "estimating", jobs: [{ label: label, fraction: frac, seconds: null }] };
   showProgress({ timer: true, title: r.title, unit: "steps", total: 1, finished: over ? 1 : 0, ok: over && !r.failed ? 1 : 0, failed: r.failed ? 1 : 0,
     running: over ? 0 : 1, queued: 0, fraction: frac, percent: frac * 100, event: event, eta: eta }, findSkill(r.skill));
@@ -1045,7 +1082,8 @@ function runTimerReport(event) {
 function startRunTimer(skill, action) {
   stopRunTimer(false);
   var label = skill.actions ? action.label : "";
-  runTimer = { skill: skill.id, title: skill.name + (label ? " · " + label : ""), label: label, at: Date.now(), expected: pastSeconds(skill.id, label) };
+  runTimer = { skill: skill.id, action: action.id, title: skill.name + (label ? " · " + label : ""), label: label, at: Date.now(), size: null };
+  timerPlan(runTimer);
   runTimer.tick = setInterval(function () { runTimerReport("tick"); }, 1000);
   runTimerReport("job-start");
 }
@@ -1061,6 +1099,124 @@ function finishRunTimer(skill, result) {
   clearInterval(runTimer.tick);
   runTimerReport(/cancel/i.test(result.error || "") ? "cancelled" : "finished");
   runTimer = null;
+}
+
+// ---- Timings: every run on every Mac (core/timings.js, Lee 12 Dec 2026) ----
+// runRec is the run going on now: its steps (the app's StepTask steps, else its status
+// lines), its size and where its media is. When it ends it goes into the timings log
+// (this Mac, then the office server) and the learner, and the History marks it if it took
+// much longer than expected.
+var timingsLib = null, timings = null, stepsLib = null, runRec = null;
+// Apps whose time goes with the length of the sequence (sound, interviews), not its clip count.
+var SIZE_BY_MINUTES = { "interview-selects": 1, "interview-sync": 1, "multicam-sync": 1, "sync-external-audio": 1, "link-external-audio": 1,
+  "level-dialogue": 1, "sound-pass": 1, "loudness-master": 1, "music-duck": 1, "dialogue-and-music": 1 };
+function startTimings() {
+  try {
+    timingsLib = nodeRequire(path.join(extRoot, "core", "timings.js"));
+    stepsLib = nodeRequire(path.join(extRoot, "core", "steps.js"));
+    var host = {};
+    try { host = JSON.parse(window.__adobe_cep__.getHostEnvironment()) || {}; } catch (e) {}
+    timings = new timingsLib.Store({ machine: timingsLib.machineInfo({ premiere: host.appVersion }), log: log }).start();
+  } catch (e) { timings = null; log("Timings could not start: " + e.message, "err"); }
+}
+// The active sequence: clips (all video tracks), length, and for up to 200 clips where the
+// media is and whether it has a proxy. Read only; one short call before the app's own.
+var ENV_JSX = "(function(){try{var s=app.project.activeSequence;if(!s)return '{}';var n=0,c=0,px=0,sv=0,dr=0,lc=0;" +
+  "for(var t=0;t<s.videoTracks.numTracks;t++){var tr=s.videoTracks[t],m=tr.clips.numItems;n+=m;" +
+  "for(var i=0;i<m&&c<200;i++){var it=tr.clips[i].projectItem;if(!it)continue;c++;" +
+  "try{if(it.hasProxy())px++;}catch(e){}try{var p=String(it.getMediaPath());" +
+  "if(/^\\/Volumes\\/ampdata(\\/|$)/.test(p))sv++;else if(/^\\/Volumes\\//.test(p))dr++;else if(p)lc++;}catch(e){}}}" +
+  "return '{\"clips\":'+n+',\"sampled\":'+c+',\"proxies\":'+px+',\"server\":'+sv+',\"drive\":'+dr+',\"local\":'+lc+',\"seconds\":'+Math.round(parseFloat(s.end)/254016000000)+'}';" +
+  "}catch(e){return '{}';}}())";
+function probeEnv(rec) {
+  evalJsx(ENV_JSX).then(function (raw) {
+    var e = {};
+    try { e = JSON.parse(raw) || {}; } catch (x) {}
+    var place = "", most = 0;
+    ["server", "drive", "local"].forEach(function (k) { if ((e[k] || 0) > most) { most = e[k]; place = k; } });
+    rec.env = { clips: e.clips, seconds: e.seconds, place: place, proxies: e.sampled ? Math.round(100 * (e.proxies || 0) / e.sampled) : null,
+      server: e.server, drive: e.drive, local: e.local, sampled: e.sampled };
+    if (runTimer && runRec === rec) { runTimer.size = seqSize(rec); timerPlan(runTimer); }
+  });
+}
+function seqSize(rec) {
+  var e = rec.env || {};
+  if (SIZE_BY_MINUTES[rec.skill]) return e.seconds > 0 ? Math.round(e.seconds / 6) / 10 : null;
+  return e.clips > 0 ? e.clips : null;
+}
+function runRecStart(skill, action, label, startedAt, source) {
+  if (!timings) return;
+  var rec = runRec = { t: startedAt, skill: skill.id, action: action.id, app: skill.name, button: label, source: source, env: {}, auto: [], cur: null };
+  if (stepsLib) stepsLib.StepTask.context = {
+    estimate: function (id, size, prior) { var e = timings.estimate(rec.skill, rec.action, id, size, { prior: prior, place: rec.env.place }); return e ? e.seconds : null; },
+    onDone: function (t) { rec.st = (rec.st || []).concat(t.steps); rec.stSize = t.size; }
+  };
+  probeEnv(rec);
+}
+// A status line from the app while it runs: a new step when its words change.
+function runRecStatus(text) {
+  var rec = runRec; if (!rec || !timingsLib) return;
+  var key = timingsLib.stepKey(text); if (!key) return;
+  var now = Date.now();
+  if (rec.cur && rec.cur.id === key) { rec.cur.frac = timingsLib.stepFraction(text); return; }
+  runRecCloseStep(now);
+  rec.cur = { id: key, label: String(text).slice(0, 80), at: now, frac: timingsLib.stepFraction(text) };
+  if (runTimer) {
+    for (var i = 0; i < runTimer.plan.length; i++) if (runTimer.plan[i].id === key) { runTimer.index = i; break; }
+  }
+}
+function runRecCloseStep(now, rec) {
+  rec = rec || runRec;
+  var c = rec && rec.cur; if (!c) return;
+  var s = (now - c.at) / 1000, old = rec.auto.filter(function (x) { return x.id === c.id; })[0];
+  if (old) old.s = Math.round((old.s + s) * 100) / 100; else rec.auto.push({ id: c.id, label: c.label, s: Math.round(s * 100) / 100 });
+  rec.cur = null;
+}
+function runRecProgress(p) { if (runRec && !p.timer && p.unit !== "steps" && p.total > 0) runRec.progTotal = Math.max(runRec.progTotal || 0, p.total); }
+// The run ended: into the log. Returns { slow, expected } for the History.
+function runRecEnd(result, ms) {
+  var rec = runRec; runRec = null;
+  if (stepsLib) stepsLib.StepTask.context = null;
+  if (!rec || !timings) return {};
+  runRecCloseStep(Date.now(), rec);
+  var size = rec.stSize || rec.progTotal || seqSize(rec) || 1;
+  var from = rec.stSize || rec.progTotal ? "items" : SIZE_BY_MINUTES[rec.skill] ? "minutes" : "clips";
+  var est = timings.estimate(rec.skill, rec.action, "", size, { place: rec.env.place });
+  var expected = est ? Math.round(est.seconds * 10) / 10 : null;
+  var slow = result.ok ? timingsLib.slowness(ms / 1000, expected) : null;
+  timings.record({ t: rec.t, ms: ms, ok: !!result.ok, cancelled: /cancel/i.test(result.error || ""), skill: rec.skill, action: rec.action,
+    app: rec.app, button: rec.button, source: rec.source, size: size, sizeFrom: from, steps: rec.st && rec.st.length ? rec.st : rec.auto,
+    env: rec.env, expected: expected, slow: slow ? Math.round(slow * 10) / 10 : null });
+  if (slow) log("Timings: " + rec.button + " took " + clockText(ms / 1000) + ", about " + slow.toFixed(1) + "x the usual " + clockText(expected) + " on this Mac", "warn");
+  drawTimings();
+  return { slow: slow ? Math.round(slow * 10) / 10 : null, expected: expected };
+}
+// Timings tab: per app + button, one row per Mac: runs, typical time, fixed + per item,
+// speed against the other Macs, slow runs.
+function drawTimings() {
+  var box = document.getElementById("timings");
+  if (!box) return;
+  if (!timings) { box.innerHTML = '<div class="hnote">Timings are not available on this panel.</div>'; return; }
+  var rows = timings.learner.table(timings.machine.id), last = "";
+  var where = timings.shareOk ? "Shared on the office server: " + timings.macs() + " Mac" + (timings.macs() === 1 ? "" : "s") + "." :
+    timings.shareOk === false ? "Office server not reachable: runs are kept on this Mac and shared when it is back." : "Checking the office server…";
+  var h = '<div class="hnote">How long each button takes on each Mac, learned from every run. ' + esc(where) +
+    " This Mac is <b>" + esc(timings.machine.name) + "</b>" + (timings.machine.chip ? " (" + esc(timings.machine.chip) + ", " + timings.machine.ramGB + " GB)" : "") + ".</div>";
+  if (!rows.length) h += '<div class="hnote">No runs logged yet: every button run from now on is counted.</div>';
+  rows.forEach(function (r) {
+    var title = r.app + (r.button || r.action ? " · " + (r.last && r.last.button ? r.last.button.replace(/^.*? > /, "") : r.action) : "");
+    if (title !== last) { h += '<div class="trow thead">' + esc(title) + "</div>"; last = title; }
+    var unit = r.last && r.last.sizeFrom ? r.last.sizeFrom.replace(/s$/, "") : "item";
+    var bits = [r.runs + " run" + (r.runs === 1 ? "" : "s")];
+    if (r.typical !== null) bits.push("typical " + clockText(r.typical));
+    if (r.perItem !== null && r.perItem > 0) bits.push(clockText(r.fixed) + " + " + (r.perItem < 1 ? r.perItem.toFixed(2) + " s" : clockText(r.perItem)) + " per " + unit);
+    if (r.speed) bits.push(r.speed > 1.05 ? Math.round((r.speed - 1) * 100) + "% slower than the other Macs" : r.speed < 0.95 ? Math.round((1 - r.speed) * 100) + "% faster than the other Macs" : "same speed as the other Macs");
+    if (r.failed) bits.push(r.failed + " failed");
+    if (r.slow) bits.push('<span class="tslow">' + r.slow + " slow</span>");
+    h += '<div class="trow' + (r.me ? " me" : "") + '"><span class="tmac">' + esc(r.name) + (r.me ? " (this Mac)" : "") + '</span><span class="tbits">' +
+      bits.map(function (b) { return /^<span/.test(b) ? b : esc(b); }).join(" · ") + "</span></div>";
+  });
+  box.innerHTML = h;
 }
 
 // ---- History: every run, newest first, kept in ~/.peny-toolkit/history.json ----
@@ -1122,6 +1278,7 @@ function drawHistory() {
     h += '<div class="hrow' + (r.ok ? "" : " fail") + '" title="' + esc(new Date(r.t).toString()) + '"><span class="hmark">' + (r.ok ? "✓" : "✕") +
       '</span><span class="htime">' + whenText(r.t, false) +
       '</span><span class="hwhat">' + esc(r.app + (r.action ? " · " + r.action : "")) + ' <span class="hdur">' + clockText(r.ms / 1000) + "</span>" +
+      (r.slow ? ' <span class="tslow" title="Usually about ' + esc(clockText(r.expected || 0)) + ' on this Mac">' + r.slow + "x usual</span>" : "") +
       (r.source && r.source !== "button" ? ' <span class="hsrc">' + esc(r.source) + "</span>" : "") +
       '</span><span class="hsum">' + esc(r.text) + "</span></div>";
   });
@@ -1175,9 +1332,12 @@ function applyLayout() {
   document.getElementById("tiles").className = list ? "list" : "";
   document.getElementById("btn-view").classList.toggle("on", list);
   applyStyle();
-  var tab = pref("tab") === "history" ? "history" : "log";
+  var tab = pref("tab") === "history" || pref("tab") === "timings" ? pref("tab") : "log";
   document.getElementById("log").classList.toggle("hidden", tab !== "log");
   document.getElementById("history").classList.toggle("hidden", tab !== "history");
+  var tim = document.getElementById("timings");
+  if (tim) tim.classList.toggle("hidden", tab !== "timings");
+  if (tab === "timings") drawTimings();
   [].forEach.call(document.querySelectorAll(".auxbar .tab"), function (b) { b.classList.toggle("on", b.getAttribute("data-tab") === tab); });
   document.getElementById("btn-history").classList.toggle("on", tab === "history" && lay !== "hidden");
   document.getElementById("aux-hint").textContent = tab === "history" ? "Undo in Premiere: ⌘Z" : "";
@@ -1372,6 +1532,7 @@ function startVersion() {
       pending = false;
       var text = version.label(info);
       el.textContent = text; el.title = version.tooltip(info);
+      if (timings) timings.machine.toolkit = text; // which build ran each logged run
       el.classList.toggle("changes", !!info.changes);
       if (text !== last) { log("Version: " + text); last = text; }
     });
@@ -1466,6 +1627,8 @@ var startError = null;
     initJobsDock();
     initLayout();
     loadHistory();
+    startTimings();
+    drawTimings();
     showView(null);
     drawStates();
     // Tiles rise in once, when the panel opens (index.html); not on every return home.
@@ -1504,6 +1667,8 @@ function isBusy() {
 function stop() {
   if (hookTimer) { clearInterval(hookTimer); hookTimer = null; }
   stopRunTimer(false);
+  if (timings) { timings.stop(); timings = null; }
+  if (stepsLib) stepsLib.StepTask.context = null;
   flipEnd();
   if (updates) { updates.stop(); updates = null; }
   if (versionTimer) { clearInterval(versionTimer); versionTimer = null; }
