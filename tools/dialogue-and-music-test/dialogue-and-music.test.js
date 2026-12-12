@@ -90,3 +90,14 @@ test("Duck Music's inputs are checked before the dialogue pass starts", async fu
     assert.equal(r3.ok, true, r3.error);
   } finally { h.done(); }
 });
+
+test("Only the tracks I list reaches Level Dialogue: on unless unticked", async function () {
+  var h = harness({});
+  try {
+    await h.mod.actions.run({ tracks: "A5-A16", check: "A18", musicTracks: "A1-A4" });
+    assert.equal(h.calls[0].p.onlyListed, true);
+    h.calls.length = 0;
+    await h.mod.actions.run({ tracks: "A5-A16", check: "A18", musicTracks: "A1-A4", onlyListed: false });
+    assert.equal(h.calls[0].p.onlyListed, false);
+  } finally { h.done(); }
+});

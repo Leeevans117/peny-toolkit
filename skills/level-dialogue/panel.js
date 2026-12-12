@@ -174,7 +174,9 @@ module.exports = function (api) {
   }
 
   function run(params) {
-    var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = parseTracks(params.check, "A18, A19"), dir;
+    var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = params.onlyListed ? [] : parseTracks(params.check, "A18, A19"), dir;
+    // "Only the dialogue tracks listed" (Lee, 12 Dec 20:51): the mixed tracks are skipped, so
+    // none of their one-track renders runs and nothing on them changes.
     say = typeof params.onStatus === "function" ? params.onStatus : api.status;
     range = null;
     var voice, spoken = [], checks = [], ignored = 0, report = { levelled: [], boosted: [], needGain: [], outside: [], clipping: [], noSpeech: [] };
@@ -237,7 +239,7 @@ module.exports = function (api) {
       var edges = report.levelled.filter(function (c) { return c.edge; }).length;
       return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Amplify), " + report.needGain.length + " need gain, " + checks.length +
         " to check (" + report.noSpeech.length + " with no clear speech, left as they were), " + ignored + " with no speech ignored, " + report.outside.length +
-        " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ". Nothing saved.");
+        " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ". Nothing saved.");
     });
   }
 

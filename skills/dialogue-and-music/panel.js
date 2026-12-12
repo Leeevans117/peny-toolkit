@@ -58,7 +58,7 @@ module.exports = function (api) {
       }
       task.step("level");
       say("Levelling dialogue" + (range ? " between In " + fmt(range.a) + " and Out " + fmt(range.b) : "") + "…");
-      return api.skillAction("level-dialogue", "run", { tracks: params.tracks, check: params.check, inOut: !!range, range: range,
+      return api.skillAction("level-dialogue", "run", { tracks: params.tracks, check: params.check, onlyListed: params.onlyListed !== false, inOut: !!range, range: range,
         onStatus: function (t) { say("Levelling dialogue: " + t); } });
     }).then(function (r) {
       dlg = r;

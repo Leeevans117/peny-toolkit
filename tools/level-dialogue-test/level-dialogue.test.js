@@ -176,6 +176,41 @@ test("In to Out only: clips outside untouched, clips crossing In/Out changed onl
   } finally { process.env.HOME = REAL_HOME; }
 });
 
+// Lee, 12 Dec 20:51: "I specify which tracks I want doing and a toggle to say ignore all other
+// tracks". A6 is a mixed track holding a real line: ignored with the toggle on (no render of it,
+// nothing on it changed), speech-checked and levelled with it off, as before.
+test("Only the tracks I list: mixed tracks not rendered or changed when on; checked as before when off", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue only "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    function go(only) {
+      var tracks = [];
+      for (var t = 0; t < 4; t++) tracks.push({ name: "Audio " + (t + 1), clips: [] });
+      tracks.push({ name: "Tony", clips: [{ name: "tony.wav", start: 1, source: scale(decode(TONY_A), 9) }] });   // A5: listed
+      tracks.push({ name: "Mixed", clips: [{ name: "mixed.wav", start: 12, source: decode(LAURA) }] });           // A6: mixed
+      var h = F.load({ name: "Ep 1 TOOLKIT COPY", layout: tracks });
+      var renders = [];
+      var ev = function (p) { if (p.action === "render") renders.push(p.tracks.join(",")); return h.evalSkill(p); };
+      h.P.mutations.length = 0;
+      delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+      var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: ev, skillDir: SKILL, status: function () {}, log: function () {} });
+      return mod.actions.run({ tracks: "A5", check: "A6", onlyListed: only }).then(function (r) { return { r: r, h: h, renders: renders }; });
+    }
+    var on = await go(true);
+    assert.equal(on.r.ok, true, on.r.error);
+    assert.ok(on.renders.every(function (x) { return x === "4"; }), on.renders.join(" | "));
+    assert.ok(!on.h.P.mutations.some(function (m) { return /^mixed\.wav/.test(m); }), on.h.P.mutations.join(", "));
+    assert.ok(on.h.P.mutations.some(function (m) { return /^tony\.wav/.test(m); }), "the listed track was levelled");
+    assert.match(on.r.summary, /only A5 done, all other tracks ignored/);
+    var off = await go(false);
+    assert.equal(off.r.ok, true, off.r.error);
+    assert.ok(off.renders.indexOf("5") >= 0, off.renders.join(" | "));
+    assert.ok(off.h.P.mutations.some(function (m) { return /^mixed\.wav/.test(m); }), "off: the mixed line is levelled as before");
+    assert.doesNotMatch(off.r.summary, /all other tracks ignored/);
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
 test("premiere.jsx stays ExtendScript-safe (ES3)", function () {
   var src = fs.readFileSync(path.join(SKILL, "premiere.jsx"), "utf-8")
     .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "").replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, "\"\"");

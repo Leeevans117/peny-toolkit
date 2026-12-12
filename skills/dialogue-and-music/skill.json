@@ -22,6 +22,12 @@
       "placeholder": "A18, A19"
     },
     {
+      "id": "onlyListed",
+      "type": "checkbox",
+      "label": "Only the tracks I list (ignore all other tracks)",
+      "default": true
+    },
+    {
       "id": "musicTracks",
       "label": "Music tracks",
       "placeholder": "A1-A4"
