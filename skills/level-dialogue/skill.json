@@ -1,7 +1,7 @@
 {
   "id": "level-dialogue",
   "name": "Level Dialogue",
-  "description": "Levels dialogue clip by clip with peaks between -9 and -6 dB, on a safe copy. Boosts clips too quiet for Volume with Amplify; marks clips that still need Audio Gain or a listen.",
+  "description": "Evens out dialogue on a safe copy: each clip's speech to -20 LUFS, quiet phrases raised with a few straight Volume keys, room tone between phrases never raised, loud words kept under -1 dB. Boosts clips too quiet for Volume with Amplify; marks clips that still need Audio Gain or a listen.",
   "order": 7.2,
   "icon": "icon.svg",
   "entry": "premiere.jsx",

@@ -16,8 +16,10 @@ function parseTracks(text, fallback) {
 }
 function tc(s) { var m = Math.floor(s / 60); return m + ":" + (s % 60 < 10 ? "0" : "") + (s % 60).toFixed(1); }
 function note(c, extra) { return "A" + (c.track + 1) + " | " + c.a.toFixed(3) + " | gain " + c.gain + " | " + extra; }
-function outside(p) { return p !== null && (p > -5.95 || p < -9.05); }
-var BOOST_MAX = 24; // as analyse.py
+var TARGET = -20, BOOST_MAX = 24, OFF = 1.5; // as analyse.py; OFF: dB from TARGET that counts as off
+var PEAK_MAX = -1; // as analyse.py: a clip held below target by a loud word is not "off"
+function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > PEAK_MAX - 0.6); }
+function fixBy(c) { return Math.min(TARGET - c.loudness, PEAK_MAX - c.peak); }
 
 // Which Amplify on a clip is ours (the boost for clips too quiet for Volume's +15 dB):
 // remembered per copy, track and clip start, so a re-run moves the same Amplify rather than
@@ -38,7 +40,8 @@ function ourBoosts(seqId, clips) {
     c.boost = ok ? c.amps[i] : 0;
   });
 }
-// A peak correction (dB) shared between Volume and our boost, as analyse.split does.
+// A whole-clip correction (dB) shared between Volume and our boost, as analyse.split does.
+// Keys on the clip all move with it, so its phrase rides keep their shape.
 function correction(c, want) {
   var v = c.maxv + c.delta, b = c.boost || 0, dv, nb = b;
   if (want < 0 && b > 0) { nb = Math.max(0, b + want); want -= nb - b; }
@@ -121,21 +124,23 @@ module.exports = function (api) {
       return analyse(t, "plan", wav, clips).then(function (p) { plan = p; fs.unlinkSync(wav); });
     }).then(function () { return apply(changes(plan)); }).then(function () {
       return check(t, dir, name + "-after", tracks, plan);
-    }).then(function (peaks) {
-      var fix = peaks.filter(function (c) { return outside(c.peak); }).map(function (c) {
-        var want = c.peak > -5.95 ? -6.1 - c.peak : -8.9 - c.peak, s = byId[c.track + ":" + c.id] || c;
-        return correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta, boost: s.boost, ampIndex: s.ampIndex }, want);
+    }).then(function (got) {
+      // Speech loudness off by more than 1 dB in the render (boost, pan, overlaps): the whole
+      // clip moves once. Peaks never move a clip.
+      var fix = got.filter(function (c) { return c.loudness !== null && Math.abs(fixBy(c)) > 1; }).map(function (c) {
+        var s = byId[c.track + ":" + c.id] || c;
+        return correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta, boost: s.boost, ampIndex: s.ampIndex }, fixBy(c));
       });
-      if (!fix.length) return peaks;
+      if (!fix.length) return got;
       return apply(fix).then(function () { return check(t, dir, name + "-final", tracks, plan); });
-    }).then(function (peaks) {
-      left = peaks.filter(function (c) { return outside(c.peak); });
-      return { plan: plan, outside: left };
+    }).then(function (got) {
+      left = got.filter(outside);
+      return { plan: plan, outside: left, clipping: got.filter(function (c) { return c.peak !== null && c.peak > PEAK_MAX + 0.1; }) };
     });
   }
   function check(t, dir, name, tracks, plan) {
     return render(dir, name, tracks).then(function (wav) {
-      return analyse(t, "peaks", wav, plan.filter(function (c) { return c.action === "set"; })).then(function (r) { fs.unlinkSync(wav); return r; });
+      return analyse(t, "check", wav, plan.filter(function (c) { return c.action === "set"; })).then(function (r) { fs.unlinkSync(wav); return r; });
     });
   }
   function workDir() {
@@ -146,12 +151,12 @@ module.exports = function (api) {
   function finish(dir, report, summary) {
     fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report, null, 1));
     api.status(summary);
-    return { ok: true, summary: summary, details: { workFolder: dir, outside: report.outside.map(function (c) { return "A" + (c.track + 1) + " " + tc(c.a) + " peak " + c.peak.toFixed(1); }) } };
+    return { ok: true, summary: summary, details: { workFolder: dir, outside: report.outside.map(function (c) { return "A" + (c.track + 1) + " " + tc(c.a) + " speech " + c.loudness.toFixed(1) + " LUFS"; }) } };
   }
 
   function run(params) {
     var t = tools(), dir = workDir(), main = parseTracks(params.tracks, "A5-A16"), mixed = parseTracks(params.check, "A18, A19");
-    var voice, spoken = [], checks = [], ignored = 0, report = { levelled: [], boosted: [], needGain: [], outside: [] };
+    var voice, spoken = [], checks = [], ignored = 0, report = { levelled: [], boosted: [], needGain: [], outside: [], clipping: [], noSpeech: [] };
     function take(r) {
       report.levelled = report.levelled.concat(r.plan.filter(function (c) { return c.action === "set"; }));
       report.boosted = report.boosted.concat(r.plan.filter(function (c) { return c.action === "set" && c.boost > 0; }).map(function (c) {
@@ -159,6 +164,9 @@ module.exports = function (api) {
       }));
       report.needGain = report.needGain.concat(r.plan.filter(function (c) { return c.short_by > 0; }));
       report.outside = report.outside.concat(r.outside);
+      report.clipping = report.clipping.concat(r.clipping || []);
+      // No speech found in the clip: left as it was, marked for a listen.
+      r.plan.filter(function (c) { return c.action === "nospeech"; }).forEach(function (c) { report.noSpeech.push(c); checks.push(c); });
     }
     return jsx({ action: "copy" }).then(function () { return jsx({ action: "scan", tracks: main }); }).then(function (s) {
       remember(s);
@@ -187,12 +195,13 @@ module.exports = function (api) {
     }).then(function () {
       var add = report.needGain.map(function (c) {
         return { t: c.a, kind: "needs gain", note: note(c, "boosted +" + BOOST_MAX + " dB and still too quiet; raise Audio Gain by about " + Math.ceil(c.short_by + 3) + " dB") };
-      }).concat(checks.map(function (c) { return { t: c.a, kind: "check", note: note(c, "might be speech; not levelled") }; }));
+      }).concat(checks.map(function (c) { return { t: c.a, kind: "check", note: note(c, c.action === "nospeech" ? "no clear speech found; left as it was" : "might be speech; not levelled") }; }));
       return jsx({ action: "markers", remove: ["needs gain", "check"], add: add });
     }).then(function () {
       report.checks = checks; report.ignored = ignored;
       return finish(dir, report, report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Amplify), " + report.needGain.length + " need gain, " + checks.length +
-        " to check, " + ignored + " with no speech ignored, " + report.outside.length + " outside -9 to -6 dB. Nothing saved.");
+        " to check (" + report.noSpeech.length + " with no clear speech, left as they were), " + ignored + " with no speech ignored, " + report.outside.length +
+        " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ". Nothing saved.");
     });
   }
 
