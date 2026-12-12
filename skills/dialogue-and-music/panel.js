@@ -20,9 +20,25 @@ var DUCK = [
   { id: "gain", label: "Duck music: setting music clip gain" },
   { id: "keys", label: "Duck music: writing music Volume keyframes" },
   { id: "report", label: "Duck music: writing the report" }];
-var STEPS = [{ id: "range", label: "Reading In and Out" }, { id: "level", label: "Levelling dialogue" }].concat(DUCK.map(function (s) { return { id: "duck-" + s.id, label: s.label }; }));
-var DEFAULTS = { range: { a: 1, b: 0 }, level: { a: 120, b: 0 }, "duck-copy": { a: 2, b: 0 }, "duck-scan": { a: 4, b: 0 }, "duck-nat": { a: 30, b: 0 },
-  "duck-gain": { a: 5, b: 0 }, "duck-keys": { a: 20, b: 0 }, "duck-report": { a: 1, b: 0 } };
+// Progress (12 Dec): the bar's size is render minutes (the length levelled x the renders Level
+// Dialogue makes), so a long In to Out or many mixed tracks gets a long estimate; with size 1
+// it read "about 45 s left" for 20 minutes. Lee's 21:08 run: 11.5 min x 16 renders, 26 min
+// in all, about 8.5 s per render minute. New step ids and history file: the old ones learned
+// size 1 times.
+var STEPS = [{ id: "level2", label: "Levelling dialogue" }].concat(DUCK.map(function (s) { return { id: "duck2-" + s.id, label: s.label }; }));
+var DEFAULTS = { level2: { a: 30, b: 8.5 }, "duck2-copy": { a: 2, b: 0 }, "duck2-scan": { a: 4, b: 0 }, "duck2-nat": { a: 30, b: 0 },
+  "duck2-gain": { a: 5, b: 0 }, "duck2-keys": { a: 20, b: 0 }, "duck2-report": { a: 1, b: 0 } };
+// Renders Level Dialogue makes: before, after and final for the dialogue, one per mixed track
+// checked and before / after / final for the mixed lines found (assumed when any is checked).
+function renderCount(params) {
+  if (params.onlyListed !== false) return 3;
+  var n = 0;
+  String(params.check || "A18, A19").toUpperCase().replace(/\s*-\s*/g, "-").split(/[\s,;]+/).forEach(function (p) {
+    var m = /^A?(\d+)(?:-A?(\d+))?$/.exec(p);
+    if (m) n += Math.max(1, +(m[2] || m[1]) - +m[1] + 1);
+  });
+  return 3 + (n ? n + 3 : 0);
+}
 
 function fmt(s) { var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = (s % 60).toFixed(1); return h + ":" + (m < 10 ? "0" : "") + m + ":" + (x < 10 ? "0" : "") + x; }
 
@@ -42,30 +58,39 @@ module.exports = function (api) {
       if (isNaN(n) || n < x[2] || n > x[3]) bad = x[1] + " \"" + v + "\" not understood (" + x[2] + " to " + x[3] + ").";
     });
     if (bad) { api.status(bad + " Nothing was changed."); return Promise.resolve({ ok: false, error: bad + " Nothing was changed." }); }
-    var task = new StepTask({ title: "Level dialogue + duck music", steps: STEPS, size: 1, defaults: DEFAULTS,
-      historyFile: path.join(os.homedir(), ".peny-toolkit", "dialogue-and-music-eta.json"), onProgress: api.progress || function () {} });
-    var t0 = Date.now(), range = null, dlg = null, duck = null;
+    var task = null, t0 = Date.now(), range = null, dlg = null, duck = null, front = null;
     function say(text) { api.status(text); }
     busy = "Level dialogue + duck music";
-    task.step("range");
-    // The range is read with Duck Music's read-only "range" action (premiere.jsx test hook).
-    var first = params.inOut ? api.skillAction("music-duck", "run", { jsxAction: "range" }) : Promise.resolve(null);
-    return first.then(function (rr) {
+    say("Reading In and Out…");
+    // The range (and the sequence's length, for the progress bar) is read with Duck Music's
+    // read-only "range" action (premiere.jsx test hook).
+    return api.skillAction("music-duck", "run", { jsxAction: "range" }).then(function (rr) {
       if (params.inOut) {
         if (!rr || !rr.ok) throw new Error(rr && rr.error ? rr.error : "Could not read In/Out.");
         if (!rr.details || !rr.details.set) throw new Error("In to Out only is ticked but no In or Out point is marked on this sequence. Mark them (I and O) or untick the box; nothing was changed.");
         range = { a: rr.details.a, b: rr.details.b, set: true };
       }
-      task.step("level");
+      var secs = range ? range.b - range.a : (rr && rr.ok && rr.details && rr.details.end > 0 ? rr.details.end : 600);
+      task = new StepTask({ title: "Level dialogue + duck music", steps: STEPS, size: Math.max(1, Math.round(secs / 60 * renderCount(params) * 10) / 10), defaults: DEFAULTS,
+        historyFile: path.join(os.homedir(), ".peny-toolkit", "dialogue-and-music-eta2.json"), onProgress: api.progress || function () {} });
+      task.step("level2");
       say("Levelling dialogue" + (range ? " between In " + fmt(range.a) + " and Out " + fmt(range.b) : "") + "…");
-      return api.skillAction("level-dialogue", "run", { tracks: params.tracks, target: params.target, check: params.check, onlyListed: params.onlyListed !== false, inOut: !!range, range: range,
+      return api.skillAction("level-dialogue", "run", { tracks: params.tracks, target: params.target, check: params.check, onlyListed: params.onlyListed !== false, ame: params.ame !== false, inOut: !!range, range: range,
         onStatus: function (t) { say("Levelling dialogue: " + t); } });
     }).then(function (r) {
       dlg = r;
       if (!r || !r.ok) throw new Error("Level dialogue stopped, so the music was not touched. " + (r && r.error ? r.error : ""));
-      say("Dialogue levelled. Ducking music…");
+      // Duck Music works on the sequence in front: the copy Level Dialogue levelled goes back in
+      // front first (Lee may have been working in another sequence during the renders).
+      var id = r.details && r.details.sequenceId;
+      return (id ? api.skillAction("level-dialogue", "front", { sequenceId: id }) : Promise.resolve({ ok: true })).then(function (f) {
+        front = f;
+        if (!f || !f.ok) throw new Error("Dialogue levelled, but the music was not touched: " + (f && f.error ? f.error : "the TOOLKIT COPY could not be brought back to the front") + " Bring it to the front and run Duck Music.");
+      });
+    }).then(function () {
+      say("Dialogue levelled. Ducking music (don't switch sequences for this short step)…");
       return api.skillAction("music-duck", "run", { musicTracks: params.musicTracks, dialogueTracks: params.dialogueTracks, dipDb: params.dipDb, downRamp: params.downRamp, fadeInto: params.fadeInto, upRamp: params.upRamp, upDelay: params.upDelay, gapBump: params.gapBump, gapFull: params.gapFull, inOut: !!range, range: range,
-        embedded: true, onStep: function (id) { task.step("duck-" + id); }, onStatus: function (t) { say(t); } });
+        embedded: true, onStep: function (id) { task.step("duck2-" + id); }, onStatus: function (t) { say(t); } });
     }).then(function (r) {
       duck = r;
       var ok = !!(r && r.ok);
@@ -83,7 +108,7 @@ module.exports = function (api) {
         music: duck ? { ok: duck.ok, summary: duck.summary, error: duck.ok ? undefined : duck.error, workFolder: duck.details && duck.details.workFolder } : null };
       try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report, null, 1)); summary += "\nReport: " + path.join(dir, "report.json"); } catch (e) {}
       say(summary);
-      task.done(ok);
+      if (task) task.done(ok);
       busy = null;
       return ok ? { ok: true, summary: summary, details: { range: range, workFolder: dir, dialogue: dlg && dlg.details, music: duck && duck.details } }
         : { ok: false, error: summary, details: { range: range, workFolder: dir } };

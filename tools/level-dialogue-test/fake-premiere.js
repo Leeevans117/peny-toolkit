@@ -130,6 +130,38 @@ function make(opts) {
   var project = { name: "Fake.prproj", sequences: seqs, activeSequence: main,
     openSequence: function (id) { for (var i = 0; i < seqs.length; i++) if (seqs[i].sequenceID === id) { project.activeSequence = seqs[i]; return true; } return false; },
     save: function () { mut("SAVE"); throw new Error("tests never save"); } };
+  // Media Encoder (opts.encoder): encodeSequence queues; startBatch "renders" a moment later
+  // with the sequence as it is then and writes the note core.jsx's callbacks would write.
+  // mode "short": the file is cut 2 s short; "error": the job fails; "refuse": not queued.
+  // onQueue(seq, project): runs at queue time (a test switches sequence there, as Lee would).
+  var encoder = null, jobs = [], nextJob = 1;
+  if (opts.encoder) encoder = {
+    bind: function () {}, launchEncoder: function () {},
+    encodeSequence: function (s, out, preset, workArea) {
+      if (opts.encoder.mode === "refuse") return 0;
+      var id = "fake-" + process.pid + "-" + Date.now() + "-" + (nextJob++);
+      jobs.push({ id: id, s: s, out: out, workArea: workArea }); mut("ame queue " + path.basename(out));
+      if (opts.encoder.onQueue) opts.encoder.onQueue(s, project);
+      return id;
+    },
+    startBatch: function () {
+      var todo = jobs.splice(0);
+      setTimeout(function () {
+        todo.forEach(function (j) {
+          var note = { ok: true, path: j.out, error: "" };
+          if (opts.encoder.mode === "error") note = { ok: false, path: "", error: "fake encoder error" };
+          else {
+            var oout = j.s._out;
+            if (opts.encoder.mode === "short") j.s._out = String(Number(j.s._out) - 2 * TPS);
+            render(j.s, j.out); j.s._out = oout;
+            mut("ame render " + path.basename(j.out));
+          }
+          fs.mkdirSync("/tmp/peny-toolkit/ame", { recursive: true });
+          fs.writeFileSync("/tmp/peny-toolkit/ame/" + j.id + ".json", JSON.stringify(note));
+        });
+      }, 20);
+    }
+  };
   var qe = { project: {
     getAudioEffectByName: function (n) { return n === "Amplify" ? { name: n } : null; },
     getActiveSequence: function () {
@@ -143,7 +175,7 @@ function make(opts) {
         } };
       } };
     } } };
-  return { app: { project: project, enableQE: function () {} }, qe: qe, project: project, main: main, mutations: mutations };
+  return { app: { project: project, enableQE: function () {}, encoder: encoder || undefined }, qe: qe, project: project, main: main, mutations: mutations };
 }
 
 function load(opts) {
