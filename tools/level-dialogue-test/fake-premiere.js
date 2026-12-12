@@ -1,0 +1,156 @@
+// A fake Premiere for testing Level Dialogue offline. Audio clips play a mono source
+// (Float32Array at 48 kHz) through clip gain (QE staticClipGain), every Amplify on the clip
+// and Volume > Level (value or keyframes, linear between keys); the sequence render
+// (exportAsMediaDirect) mixes the unmuted tracks into a 32-bit float stereo wav, so
+// analyse.py measures what the fake "plays". QE addAudioEffect appends the effect at the end
+// of the clip's effects, as Sound Pass found in Premiere. Records changes; refuses saves.
+var fs = require("fs"), path = require("path"), vm = require("vm");
+var ROOT = path.join(__dirname, "..", "..");
+var TPS = 254016000000, SR = 48000;
+
+function list(arr, key) { var o = arr.slice(); o[key] = arr.length; return o; }
+function time(sec) { return { seconds: sec, ticks: String(Math.round(sec * TPS)) }; }
+function raw(db) { return Math.pow(10, (db - 15) / 20); }
+
+function make(opts) {
+  var mutations = [], nextId = 100;
+  function mut(m) { mutations.push(m); }
+  function param(owner, name, value) {
+    var p = { displayName: name, _value: value, _tv: false, _keys: [] };
+    p.isTimeVarying = function () { return p._tv; };
+    p.setTimeVarying = function (v) { mut(owner + " " + name + " timeVarying " + v); if (!v) p._keys = []; p._tv = !!v; };
+    p.getValue = function () { return p._value; };
+    p.setValue = function (v) { mut(owner + " " + name + " setValue"); p._value = Number(v); };
+    p._find = function (t) { for (var i = 0; i < p._keys.length; i++) if (Math.abs(p._keys[i].t - t.seconds) < 1e-6) return p._keys[i]; return null; };
+    p.addKey = function (t) { if (!p._tv) throw new Error("addKey when not time-varying"); if (!p._find(t)) { p._keys.push({ t: t.seconds, v: p._value }); p._keys.sort(function (a, b) { return a.t - b.t; }); } };
+    p.setValueAtKey = function (t, v) { var k = p._find(t); if (!k) throw new Error("no key at " + t.seconds); k.v = Number(v); mut(owner + " " + name + " setValueAtKey"); };
+    p.getValueAtKey = function (t) { var k = p._find(t); return k ? k.v : 0; };
+    p.getKeys = function () { return p._tv ? p._keys.map(function (k) { return { seconds: k.t }; }) : null; };
+    p.at = function (tSrc) { // value at a source time
+      if (!p._tv || !p._keys.length) return p._value;
+      var k = p._keys;
+      if (tSrc <= k[0].t) return k[0].v;
+      for (var i = 1; i < k.length; i++) if (tSrc <= k[i].t) return k[i - 1].v + (k[i].v - k[i - 1].v) * (tSrc - k[i - 1].t) / (k[i].t - k[i - 1].t);
+      return k[k.length - 1].v;
+    };
+    return p;
+  }
+  function component(owner, name, props) { return { displayName: name, properties: list(props, "numItems") }; }
+  function amplify(owner, db) {
+    return component(owner, "Amplify", [param(owner, "Bypass", false), param(owner, "Left", 2 / 3 + db / 144), param(owner, "Right", 2 / 3 + db / 144), param(owner, "Link Sliders", true)]);
+  }
+  function clip(c) {
+    var id = nextId++, it = { name: c.name, nodeId: "n" + id, start: time(c.start), end: time(c.start + c.source.length / SR), inPoint: time(c["in"] || 0),
+      disabled: !!c.disabled, _gain: c.gain || 0, _source: c.source };
+    var lv = param(c.name, "Level", raw(c.volume || 0));
+    var comps = [component(c.name, "Volume", [param(c.name, "Bypass", false), lv])];
+    (c.amplify || []).forEach(function (db) { comps.push(amplify(c.name, db)); });
+    it.components = list(comps, "numItems");
+    it._level = lv;
+    it._addEffect = function (name) {
+      if (name !== "Amplify") throw new Error("fake has no " + name);
+      var all = []; for (var i = 0; i < it.components.numItems; i++) all.push(it.components[i]);
+      all.push(amplify(c.name, 0));
+      it.components = list(all, "numItems");
+      mut(c.name + " addAudioEffect " + name);
+    };
+    it._ampDb = function () { // every Amplify, in order
+      var out = [];
+      for (var i = 0; i < it.components.numItems; i++) if (it.components[i].displayName === "Amplify") out.push(Math.round((it.components[i].properties[1]._value - 2 / 3) * 144 * 100) / 100);
+      return out;
+    };
+    return it;
+  }
+  var seqs = list([], "numSequences");
+  function seq(name, layout) {
+    var s = { name: name, sequenceID: String(nextId++), _in: 0, _out: 0, videoTracks: list([], "numTracks") };
+    s.audioTracks = list(layout.map(function (t) {
+      return { name: t.name, _muted: !!t.muted, clips: list((t.clips || []).map(clip), "numItems"),
+        isMuted: function () { return this._muted; }, setMute: function (v) { this._muted = !!v; } };
+    }), "numTracks");
+    var endSec = 0;
+    for (var t = 0; t < s.audioTracks.numTracks; t++) for (var i = 0; i < s.audioTracks[t].clips.numItems; i++) endSec = Math.max(endSec, s.audioTracks[t].clips[i].end.seconds);
+    s.end = time(endSec + 1).ticks;
+    s.getInPoint = function () { return s._in; }; s.getOutPoint = function () { return s._out; };
+    s.setInPoint = function (v) { s._in = v; }; s.setOutPoint = function (v) { s._out = v; };
+    var markers = [];
+    s.markers = {
+      getFirstMarker: function () { return markers[0]; },
+      getNextMarker: function (m) { var i = markers.indexOf(m); return markers[i + 1]; },
+      createMarker: function (t) { var m = { start: time(t), name: "", comments: "", setColorByIndex: function (c) { m.color = c; } }; markers.push(m); mut("marker " + t); return m; },
+      deleteMarker: function (m) { markers.splice(markers.indexOf(m), 1); mut("deleteMarker"); }
+    };
+    s._markers = markers;
+    s.exportAsMediaDirect = function (file) { render(s, file); mut("render " + path.basename(file)); return true; };
+    s.clone = function () {
+      var c = seq(s.name + " Copy", layout);
+      for (var t = 0; t < s.audioTracks.numTracks; t++) for (var i = 0; i < s.audioTracks[t].clips.numItems; i++) {
+        var a = s.audioTracks[t].clips[i], b = c.audioTracks[t].clips[i];
+        b._gain = a._gain; b._level._value = a._level._value; b._level._tv = a._level._tv; b._level._keys = a._level._keys.map(function (k) { return { t: k.t, v: k.v }; });
+      }
+      seqs.push(c); seqs.numSequences = seqs.length; mut("clone " + s.name);
+      return true;
+    };
+    s.projectItem = { name: name };
+    return s;
+  }
+  function render(s, file) {
+    var n = Math.round(Number(s.end) / TPS * SR), mix = new Float32Array(n);
+    for (var t = 0; t < s.audioTracks.numTracks; t++) {
+      var tr = s.audioTracks[t];
+      if (tr.isMuted()) continue;
+      for (var i = 0; i < tr.clips.numItems; i++) {
+        var it = tr.clips[i]; if (it.disabled) continue;
+        var g = Math.pow(10, (it._gain + it._ampDb().reduce(function (a, b) { return a + b; }, 0)) / 20);
+        var s0 = Math.round(it.start.seconds * SR), src = it._source;
+        for (var k = 0; k < src.length && s0 + k < n; k++) {
+          var lvl = it._level.at(it.inPoint.seconds + k / SR); // raw, 1 = +15 dB
+          mix[s0 + k] += src[k] * g * lvl / raw(0);
+        }
+      }
+    }
+    var b = Buffer.alloc(44 + n * 8);
+    b.write("RIFF", 0); b.writeUInt32LE(36 + n * 8, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(3, 20); b.writeUInt16LE(2, 22);
+    b.writeUInt32LE(SR, 24); b.writeUInt32LE(SR * 8, 28); b.writeUInt16LE(8, 32); b.writeUInt16LE(32, 34); b.write("data", 36); b.writeUInt32LE(n * 8, 40);
+    for (var j = 0; j < n; j++) { b.writeFloatLE(mix[j], 44 + j * 8); b.writeFloatLE(mix[j], 48 + j * 8); }
+    fs.writeFileSync(file, b);
+  }
+  var main = seq(opts.name || "Ep", opts.layout);
+  seqs.push(main); seqs.numSequences = seqs.length;
+  var project = { name: "Fake.prproj", sequences: seqs, activeSequence: main,
+    openSequence: function (id) { for (var i = 0; i < seqs.length; i++) if (seqs[i].sequenceID === id) { project.activeSequence = seqs[i]; return true; } return false; },
+    save: function () { mut("SAVE"); throw new Error("tests never save"); } };
+  var qe = { project: {
+    getAudioEffectByName: function (n) { return n === "Amplify" ? { name: n } : null; },
+    getActiveSequence: function () {
+      var s = project.activeSequence;
+      return { name: s.name, getAudioTrackAt: function (t) {
+        var cl = s.audioTracks[t].clips;
+        return { numItems: cl.numItems, getItemAt: function (i) {
+          var it = cl[i];
+          return { type: "Clip", start: it.start, get staticClipGain() { return it._gain; }, set staticClipGain(v) { mut("staticClipGain write ignored"); },
+            addAudioEffect: function (fx) { it._addEffect(fx.name); } };
+        } };
+      } };
+    } } };
+  return { app: { project: project, enableQE: function () {} }, qe: qe, project: project, main: main, mutations: mutations };
+}
+
+function load(opts) {
+  var P = make(opts);
+  var skillFile = path.join(ROOT, "skills", "level-dialogue", "premiere.jsx");
+  var ctx = { app: P.app, qe: P.qe, Time: function () { this.seconds = 0; } };
+  function FakeFile(p) { this.fsName = String(p); Object.defineProperty(this, "exists", { get: function () { return fs.existsSync(this.fsName); } }); }
+  FakeFile.prototype.open = function () { return false; }; FakeFile.prototype.close = function () {}; FakeFile.prototype.writeln = function () {};
+  Object.defineProperty(FakeFile.prototype, "parent", { get: function () { return new FakeFile(path.dirname(this.fsName)); } });
+  ctx.File = function (p) { return new FakeFile(p && p.fsName ? p.fsName : p); };
+  ctx.$ = { sleep: function () {}, fileName: skillFile, evalFile: function (f) { run(f.fsName || String(f)); }, writeln: function () {} };
+  ctx.$.global = ctx;
+  vm.createContext(ctx);
+  function run(file) { vm.runInContext(fs.readFileSync(file, "utf-8"), ctx, { filename: file }); }
+  run(path.join(ROOT, "core", "core.jsx"));
+  run(skillFile);
+  function evalSkill(params) { return Promise.resolve(JSON.parse(ctx.PenyToolkit.run("level-dialogue", JSON.parse(JSON.stringify(params))))); }
+  return { P: P, ctx: ctx, evalSkill: evalSkill };
+}
+module.exports = { load: load, TPS: TPS, SR: SR, ROOT: ROOT };

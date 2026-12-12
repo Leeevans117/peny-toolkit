@@ -1,10 +1,13 @@
 """Level Dialogue measuring and planning. numpy + ffmpeg only.
 plan(wav, clips): clips [{id,a,b}] in sequence seconds -> per clip:
-  delta dB to add to the clip's Volume (all its keyframes move by the same amount),
-  or action 'marker' (needs more than +15 dB) / 'skip' (silent)."""
+  delta dB to add to the clip's Volume (all its keyframes move by the same amount) and boost,
+  the dB for our Amplify on the clip (None: no Amplify wanted), or action 'skip' (silent).
+  Volume stops at +15 dB; past that the rest goes in Amplify, up to BOOST_MAX. A clip that
+  needs more still gets the most it can and carries short_by (it keeps a "needs gain" marker)."""
 import json, os, re, subprocess, sys, tempfile
 import numpy as np
 TARGET, MAXV = -18.0, 15.0
+BOOST_MAX = 24.0  # most our Amplify adds (its slider goes to about +48 dB)
 PEAK_LO, PEAK_HI = -8.95, -6.05
 
 def momentary(wav, ffmpeg='ffmpeg'):
@@ -52,8 +55,22 @@ def rides(t,m,a,b,base):
         i=j
     return keys
 
+def split(maxv, boost, want):
+    """Shares a change of `want` dB between Volume (its top now maxv) and our Amplify (boost dB
+    now, 0 if none): Volume first up to +15 dB, the rest in Amplify up to BOOST_MAX. An existing
+    boost goes down first when less is needed, so boosts never stack.
+    -> (Volume delta, new boost or None, dB still short)."""
+    total = maxv + boost + want
+    v = min(total, MAXV)
+    b = total - v
+    if boost <= 0 and b < 0.1: return round(v - maxv, 2), None, 0.0
+    short = max(0.0, b - BOOST_MAX)
+    b = min(b, BOOST_MAX)
+    return round(v - maxv, 2), round(b, 2), round(short, 1)
+
 def plan(wav, clips, ffmpeg='ffmpeg'):
-    """clips may carry 'maxv': the clip's highest Volume value now, in dB (0 if untouched)."""
+    """clips may carry 'maxv': the clip's highest Volume value now, in dB (0 if untouched), and
+    'boost': our Amplify on it now, in dB (0 or missing if none). The render already includes both."""
     t,m=momentary(wav,ffmpeg); out=[]
     for c in clips:
         L=loudness(t,m,c['a'],c['b']); P=true_peak(wav,c['a'],c['b'],ffmpeg)
@@ -62,11 +79,11 @@ def plan(wav, clips, ffmpeg='ffmpeg'):
         else:
             g=TARGET-L; p=P+g
             delta=g+min(max(-3.0,PEAK_LO-p),PEAK_HI-p)
-            top=c.get('maxv',0.0)+delta
-            if top>MAXV: r.update(action='marker',short_by=round(top-MAXV,1))
-            else:
-                r.update(action='set',delta=round(delta,2),keys=[])
-                if c.get('ride') and b_a(c)>=3: r['keys']=rides(t,m,c['a'],c['b'],c.get('maxv',0.0)+delta)
+            maxv=c.get('maxv',0.0)
+            dv,boost,short=split(maxv,c.get('boost') or 0.0,delta)
+            r.update(action='set',want=round(delta,2),delta=dv,boost=boost,keys=[])
+            if short>0: r['short_by']=short
+            if c.get('ride') and b_a(c)>=3: r['keys']=rides(t,m,c['a'],c['b'],maxv+dv)
         out.append(r)
     return out
 
