@@ -1,7 +1,7 @@
 {
   "id": "music-duck",
   "name": "Duck Music",
-  "description": "Ducks the music under dialogue on a safe copy of the active sequence. Every music clip goes to -6 dB (clip gain if Premiere lets a script set it, else the difference goes in Volume); wherever a dialogue clip plays the music dips to -18 dB in total (-11 under Commentator / IV tracks), and on the NAT track only where its waveform holds real speech (not room tone or hiss). Ramps down over 1 s into the speech and up over 1.5 s after it; gaps under 3 s stay down. Existing music Volume keyframes on the copy are replaced. Nothing is saved.",
+  "description": "Ducks the music under dialogue on a safe copy of the active sequence. Every music clip goes to -6 dB (clip gain if Premiere lets a script set it, else the difference goes in Volume); wherever a dialogue clip plays the music dips to -18 dB in total (-11 under Commentator / IV tracks), and on the NAT track only where its waveform holds real speech (not room tone or hiss). Ramps down over 1 s into the speech and up over 1.5 s after it, two keyframes per ramp and none while the level holds; gaps under 3 s stay down. Existing music Volume keyframes on the copy are replaced. Nothing is saved.",
   "order": 7.3,
   "icon": "icon.svg",
   "tint": [
@@ -12,9 +12,16 @@
   "entry": "premiere.jsx",
   "panel": "panel.js",
   "inputs": [
-    { "id": "musicTracks", "label": "Music tracks", "placeholder": "A1-A4" },
-    { "id": "dialogueTracks", "label": "Dialogue tracks (the one named NAT is read for speech)", "placeholder": "A5-A17" },
-    { "id": "ease", "type": "checkbox", "label": "Eased ramps (extra keyframes on an S-curve)", "default": false }
+    {
+      "id": "musicTracks",
+      "label": "Music tracks",
+      "placeholder": "A1-A4"
+    },
+    {
+      "id": "dialogueTracks",
+      "label": "Dialogue tracks (the one named NAT is read for speech)",
+      "placeholder": "A5-A17"
+    }
   ],
   "actions": [
     {

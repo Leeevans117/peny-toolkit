@@ -30,14 +30,13 @@ test("ramps: down over 1 s ending at speech, up over 1.5 s from 0.1 s after it",
   near(P.valueAt(r.curve, 18.9), -6); near(P.valueAt(r.curve, 19.5), -12, 0.1); near(P.valueAt(r.curve, 20), -18);
   near(P.valueAt(r.curve, 25.1), -18); near(P.valueAt(r.curve, 25.85), -12, 0.1); near(P.valueAt(r.curve, 26.6), -6);
   var k = r.clips[0].keys.map(function (x) { return [x.t, x.db]; });
-  // Volume = total - gain (-6): 0 dB up, -12 dB down; keys at clip start, corners, clip end.
-  assert.deepEqual(k[0], [0, 0]);
-  assert.deepEqual(k[k.length - 1], [59.96, 0]);
+  // Volume = total - gain (-6): 0 dB up, -12 dB down; two keys per edge, none at the clip's
+  // edges (it starts and ends at the steady up level).
   assert.ok(k.some(function (x) { return Math.abs(x[0] - 19) < 0.02 && x[1] === 0; }), JSON.stringify(k));
   assert.ok(k.some(function (x) { return Math.abs(x[0] - 20) < 0.02 && x[1] === -12; }), JSON.stringify(k));
   assert.ok(k.some(function (x) { return Math.abs(x[0] - 25.1) < 0.02 && x[1] === -12; }), JSON.stringify(k));
   assert.ok(k.some(function (x) { return Math.abs(x[0] - 26.6) < 0.02 && x[1] === 0; }), JSON.stringify(k));
-  assert.equal(k.length, 6);
+  assert.equal(k.length, 4);
 });
 test("a lighter duck inside a deeper one never pulls the music up; ramps never fight", function () {
   var r = P.plan({ regions: [{ a: 10, b: 20, level: -18 }, { a: 12, b: 14, level: -11 }], music: [{ key: "m", start: 0, end: 40, gainDb: -6 }] });
@@ -51,12 +50,33 @@ test("music clip gain: Volume carries the difference to the -6 dB total; +15 dB 
   assert.equal(r.clips[1].static, 15); assert.equal(r.clips[1].clamped, 2);
   assert.equal(r.clips[2].static, -6); assert.equal(r.clips[2].gainKnown, false);
 });
-test("eased ramps add S-curve keys between the same end points", function () {
-  var a = P.plan({ regions: [{ a: 5, b: 6, level: -18 }], music: [{ key: "m", start: 0, end: 20, gainDb: -6 }] });
-  var b = P.plan({ regions: [{ a: 5, b: 6, level: -18 }], music: [{ key: "m", start: 0, end: 20, gainDb: -6 }], ease: true });
-  assert.equal(b.clips[0].keys.length, a.clips[0].keys.length + 8);
-  near(P.valueAt(b.curve, 5), -18); near(P.valueAt(b.curve, 4), -6);
-  near(P.valueAt(b.curve, 4.2), -6 - 12 * 0.104, 0.05); // smoothstep(0.2) = 0.104: slower start than a straight line
+test("keys: two per dip edge, none in holds, edge keys only when a clip starts or ends mid-ramp", function () {
+  // Busy dialogue: overlapping regions, a lighter duck inside, short gaps (held down), a long gap.
+  var regions = [{ a: 10, b: 14, level: -18 }, { a: 13, b: 20, level: -18 }, { a: 21, b: 22, level: -18 }, { a: 15, b: 16, level: -11 },
+    { a: 30, b: 40, level: -11 }, { a: 41, b: 45, level: -11 }, { a: 60, b: 61, level: -18 }];
+  var r = P.plan({ regions: regions, music: [{ key: "a", start: 0, end: 50, gainDb: -6 }, { key: "b", start: 50, end: 60.5, gainDb: -6 }, { key: "c", start: 70, end: 90, gainDb: -6 }] });
+  // Edges: -6 -> -18 (9-10), -18 -> -6 (22.1-23.6), -6 -> -11 (29-30), -11 -> -6 (45.1-46.6), -6 -> -18 (59-60), up (61.1-62.6).
+  var edges = 0;
+  for (var i = 1; i < r.curve.length; i++) {
+    var p = r.curve[i - 1], q = r.curve[i];
+    if (Math.abs(q[1] - p[1]) < 0.05) continue;
+    edges++;
+  }
+  assert.equal(edges, 6, JSON.stringify(r.curve));
+  assert.equal(r.curve.length, 2 + 2 * 6, JSON.stringify(r.curve)); // two per edge, plus the curve's own first and last point
+  // No key sits in a hold: every inner key has a slope on at least one side.
+  for (i = 1; i + 1 < r.curve.length; i++)
+    assert.ok(Math.abs(r.curve[i][1] - r.curve[i - 1][1]) >= 0.05 || Math.abs(r.curve[i + 1][1] - r.curve[i][1]) >= 0.05, "key in a hold at " + r.curve[i][0]);
+  var a = r.clips[0].keys, b = r.clips[1].keys, c = r.clips[2];
+  assert.equal(a.length, 8, JSON.stringify(a)); // 4 edges inside clip a, no edge keys
+  assert.equal(b.length, 2, JSON.stringify(b)); // the 59-60 ramp only: starts in the up hold, ends in the dip
+  assert.equal(c.static, 0); assert.equal(c.keys.length, 0); // nothing under clip c
+});
+test("a clip that starts mid-ramp gets one key on its first frame, with the ramp's value there", function () {
+  var r = P.plan({ regions: [{ a: 20, b: 25, level: -18 }], music: [{ key: "m", start: 19.5, end: 40, gainDb: -6 }] });
+  var k = r.clips[0].keys.map(function (x) { return [x.t, x.db]; });
+  assert.deepEqual(k[0], [19.5, -6]);
+  assert.equal(k.length, 4, JSON.stringify(k)); // edge key, bottom of the down ramp, two up-ramp keys
 });
 test("track roles: NAT found by name wherever it is, Commentator / IV lighter, others full", function () {
   var rl = P.roles([{ index: 0, name: "Audio 1" }, { index: 4, name: "Commentator 1" }, { index: 9, name: "Tahnee 1 (Home) " }, { index: 14, name: "Orbea IV " },

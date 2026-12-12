@@ -10,18 +10,21 @@
  *    a straight line down to L at a, L until b + UP_DELAY, then a straight line back up to UP
  *    over UP_RAMP. The music follows the lowest of these at every moment, so the deeper duck
  *    always wins and overlapping ramps never fight.
- * 4. That curve is sampled every STEP s and reduced to its corners (it is made of straight
- *    lines, so the corners reproduce it to within TOL dB). With ease, each ramp gets EASE_KEYS
- *    extra keys on an S-curve so it does not depend on how Premiere interpolates.
- * 5. Each music clip: Volume dB = curve - its clip gain, keys at every corner inside the clip
- *    plus its first and last frame; a clip whose value never changes gets one static value. */
+ * 4. That curve is sampled every STEP s and reduced to its corners, then thinned so Lee can
+ *    drag it by hand: values to 0.1 dB, no key inside a hold (same value both sides), and
+ *    back-to-back slopes the same way merged into one straight line. Each dip edge is then
+ *    exactly two keys (top and bottom of the ramp) and nothing else.
+ * 5. Each music clip: Volume dB = curve - its clip gain, keys at the corners inside the clip;
+ *    a key on the clip's first or last frame only when the clip starts or ends mid-ramp; a
+ *    clip whose value never changes gets one static value and no keys. */
 var UP = -6, FULL = -18, LIGHT = -11;
 var GAP_FILL = 3, DOWN_RAMP = 1.0, UP_RAMP = 1.5, UP_DELAY = 0.1;
-var STEP = 0.01, TOL = 0.05, EASE_KEYS = 4;
+var STEP = 0.01, TOL = 0.05, SAME = 0.05;
 var VOL_MAX = 15, VOL_MIN = -96;
 
 function r3(x) { return Math.round(x * 1000) / 1000; }
 function r2(x) { return Math.round(x * 100) / 100; }
+function r1(x) { return Math.round(x * 10) / 10; }
 
 // [{a, b, level}] -> sorted, non-overlapping ducked stretches [{a, b, level}] (deepest wins).
 function steps(regions, up) {
@@ -102,18 +105,17 @@ function corners(env, tol) {
   return out.map(function (p) { return [r3(p[0]), r2(p[1])]; });
 }
 
-// Adds S-curve (smoothstep) keys inside every sloped segment.
-function ease(keys, nExtra) {
-  var out = [keys[0]];
-  for (var i = 1; i < keys.length; i++) {
-    var p = keys[i - 1], q = keys[i];
-    if (Math.abs(q[1] - p[1]) > 0.01) {
-      for (var k = 1; k <= nExtra; k++) {
-        var f = k / (nExtra + 1), s = f * f * (3 - 2 * f);
-        out.push([r3(p[0] + (q[0] - p[0]) * f), r2(p[1] + (q[1] - p[1]) * s)]);
-      }
+// Thins [[t, dB]] keys: values to 0.1 dB, no key in the middle of a hold, back-to-back slopes
+// the same way (down then down, up then up) merged into one straight line.
+function thin(keys) {
+  var out = keys.map(function (k) { return [k[0], r1(k[1])]; }), changed = true;
+  function dir(p, q) { var d = q[1] - p[1]; return Math.abs(d) < SAME ? 0 : (d > 0 ? 1 : -1); }
+  while (changed) {
+    changed = false;
+    for (var i = 1; i + 1 < out.length; i++) {
+      var d1 = dir(out[i - 1], out[i]), d2 = dir(out[i], out[i + 1]);
+      if (d1 === d2) { out.splice(i, 1); changed = true; i--; }
     }
-    out.push(q);
   }
   return out;
 }
@@ -128,27 +130,31 @@ function valueAt(keys, t) {
 }
 
 function plan(opts) {
-  var o = { up: UP, gap: GAP_FILL, down: DOWN_RAMP, upRamp: UP_RAMP, delay: UP_DELAY, ease: false, frame: 0.04 };
+  var o = { up: UP, gap: GAP_FILL, down: DOWN_RAMP, upRamp: UP_RAMP, delay: UP_DELAY, frame: 0.04 };
   for (var k in opts) if (opts.hasOwnProperty(k) && opts[k] !== undefined && k !== "regions" && k !== "music") o[k] = opts[k];
   var music = opts.music || [], end = 0;
   music.forEach(function (m) { if (m.end > end) end = m.end; });
   (opts.regions || []).forEach(function (r) { if (r.b > end) end = r.b; });
   var st = fillGaps(steps(opts.regions || [], o.up), o.gap);
   var env = envelope(st, end + o.upRamp + o.delay + 1, o);
-  var keys = corners(env, TOL);
-  if (o.ease) keys = ease(keys, EASE_KEYS);
+  var keys = thin(corners(env, TOL));
   var clips = music.map(function (m) {
     var g = typeof m.gainDb === "number" ? m.gainDb : 0, last = Math.max(m.start, m.end - o.frame);
-    var pts = [[r3(m.start), valueAt(keys, m.start)]];
-    keys.forEach(function (p) { if (p[0] > m.start + 1e-3 && p[0] < last - 1e-3) pts.push(p); });
-    pts.push([r3(last), valueAt(keys, last)]);
+    var inner = keys.filter(function (p) { return p[0] > m.start + 1e-3 && p[0] < last - 1e-3; });
+    var v0 = r1(valueAt(keys, m.start)), v1 = r1(valueAt(keys, last)), pts = inner.slice();
+    // Edge keys only where the clip starts or ends mid-ramp (Premiere holds the first and
+    // last key's value out to the clip's edges).
+    if (!inner.length || Math.abs(inner[0][1] - v0) >= SAME) pts.unshift([r3(m.start), v0]);
+    if (!inner.length || Math.abs(inner[inner.length - 1][1] - v1) >= SAME) pts.push([r3(last), v1]);
     var clamped = 0;
     var vk = pts.map(function (p) {
       var v = p[1] - g;
       if (v > VOL_MAX) { v = VOL_MAX; clamped++; }
       if (v < VOL_MIN) v = VOL_MIN;
-      return { t: p[0], db: r2(v), total: p[1] };
+      return { t: p[0], db: r1(v), total: p[1] };
     });
+    // Clamping can flatten a stretch: drop keys in the middle of a hold again.
+    vk = vk.filter(function (p, i) { return i === 0 || i === vk.length - 1 || !(Math.abs(vk[i - 1].db - p.db) < SAME && Math.abs(vk[i + 1].db - p.db) < SAME); });
     var lo = Infinity, hi = -Infinity;
     vk.forEach(function (p) { if (p.db < lo) lo = p.db; if (p.db > hi) hi = p.db; });
     var flat = hi - lo < 0.01;
@@ -201,5 +207,5 @@ function regionsFrom(scan, rl, natRegions, levels) {
   return out;
 }
 
-module.exports = { plan: plan, trackSet: trackSet, isLight: isLight, isNat: isNat, roles: roles, regionsFrom: regionsFrom, steps: steps, fillGaps: fillGaps, envelope: envelope, corners: corners, valueAt: valueAt,
+module.exports = { plan: plan, trackSet: trackSet, isLight: isLight, isNat: isNat, roles: roles, regionsFrom: regionsFrom, steps: steps, fillGaps: fillGaps, envelope: envelope, corners: corners, thin: thin, valueAt: valueAt,
   UP: UP, FULL: FULL, LIGHT: LIGHT, GAP_FILL: GAP_FILL, DOWN_RAMP: DOWN_RAMP, UP_RAMP: UP_RAMP, UP_DELAY: UP_DELAY };

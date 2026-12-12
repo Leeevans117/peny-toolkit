@@ -87,7 +87,7 @@ module.exports = function (api) {
     if (!P.trackSet(dialogueText)) return Promise.resolve({ ok: false, error: "Dialogue tracks \"" + dialogueText + "\" not understood (e.g. A5-A17)." });
     var t0 = Date.now(), dir = null, copyInfo, tr, rl, scan, nat = [], det = { clips: [], missing: [] }, gains, music, plan, regions, written = [];
     var report = { started: new Date().toISOString(), settings: { musicTracks: musicText, dialogueTracks: dialogueText, up: P.UP, full: P.FULL, light: P.LIGHT,
-      gapFill: P.GAP_FILL, downRamp: P.DOWN_RAMP, upRamp: P.UP_RAMP, upDelay: P.UP_DELAY, ease: !!params.ease, gainTarget: GAIN_TARGET } };
+      gapFill: P.GAP_FILL, downRamp: P.DOWN_RAMP, upRamp: P.UP_RAMP, upDelay: P.UP_DELAY, gainTarget: GAIN_TARGET } };
     var task = null;
     function step(id) { if (task) task.step(id); }
     busy = "Duck music";
@@ -136,7 +136,7 @@ module.exports = function (api) {
       gains = {};
       g.details.clips.forEach(function (c) { gains[c.key] = c; });
       report.gain = { writes: g.details.gainWrites, test: g.details.test };
-      plan = P.plan({ regions: regions, ease: !!params.ease, frame: scan.fps > 0 ? 1 / scan.fps : 0.04,
+      plan = P.plan({ regions: regions, frame: scan.fps > 0 ? 1 / scan.fps : 0.04,
         music: music.map(function (c) { var x = gains[c.key] || {}; return { key: c.key, start: c.start, end: c.end, gainDb: typeof x.after === "number" ? x.after : null }; }) });
       step("keys");
       var byKey = {};
@@ -192,7 +192,7 @@ module.exports = function (api) {
         "; NAT speech: " + natFound + " region(s) in " + natWith + " of " + nat.length + " NAT clip(s)" + (det.missing.length ? " (" + det.missing.length + " piece(s) without a media file left out)" : "") +
         "; gain path: " + (paths.gain ? paths.gain + " clip(s) clip gain " + GAIN_TARGET + " dB" : "") + (paths.gain && paths.volume ? ", " : "") +
         (paths.volume ? paths.volume + " clip(s) gain left, difference in Volume" : "") +
-        "; " + keyCount + " Volume keyframes" + (params.ease ? " (eased ramps)" : "") +
+        "; " + keyCount + " Volume keyframes" +
         (bad ? ". " + bad + " clip(s) did not take their Volume (see the report)" : "") +
         (report.note ? ". " + report.note : "") +
         ". Took " + report.seconds + " s. Report: " + path.join(dir, "clips.csv");
