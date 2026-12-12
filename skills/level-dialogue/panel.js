@@ -1,6 +1,41 @@
 // Level Dialogue, panel side: render, measure (analyse.py), apply, render again, check.
 var fs = require("fs"), path = require("path"), os = require("os"), childProcess = require("child_process");
-var WORK = "/tmp/peny-toolkit/level-dialogue";
+var WORK = process.env.PENY_LEVEL_DIALOGUE_WORK || "/tmp/peny-toolkit/level-dialogue"; // tests use their own
+var ame = require(path.join(__dirname, "..", "..", "core", "ame.js"));
+
+// Seconds of audio in a wav (RIFF: fmt byte rate, data size; a data size left at 0 or
+// 0xFFFFFFFF by the writer counts as "to the end of the file"). null when unreadable.
+function wavSeconds(file) {
+  try {
+    var fd = fs.openSync(file, "r"), size = fs.fstatSync(fd).size, head = Buffer.alloc(12), ch = Buffer.alloc(8), pos = 12, rate = 0, secs = null;
+    fs.readSync(fd, head, 0, 12, 0);
+    if (head.toString("ascii", 0, 4) !== "RIFF" || head.toString("ascii", 8, 12) !== "WAVE") { fs.closeSync(fd); return null; }
+    while (pos + 8 <= size) {
+      fs.readSync(fd, ch, 0, 8, pos);
+      var id = ch.toString("ascii", 0, 4), len = ch.readUInt32LE(4);
+      if (id === "fmt ") { var f = Buffer.alloc(16); fs.readSync(fd, f, 0, 16, pos + 8); rate = f.readUInt32LE(8); }
+      if (id === "data") { var n = len === 0 || len === 0xFFFFFFFF || pos + 8 + len > size ? size - pos - 8 : len; secs = rate > 0 ? n / rate : null; break; }
+      pos += 8 + len + (len % 2);
+    }
+    fs.closeSync(fd);
+    return secs;
+  } catch (e) { return null; }
+}
+// Renders left by earlier runs (a run that stopped mid-way leaves its last one, ~250 MB):
+// every .wav in WORK's run folders other than `keep` goes; report.json files stay.
+function clearOldRenders(keep) {
+  try {
+    fs.readdirSync(WORK).forEach(function (d) {
+      var full = path.join(WORK, d);
+      if (full === keep) return;
+      try { fs.readdirSync(full).forEach(function (f) { if (/\.wav$/i.test(f)) try { fs.unlinkSync(path.join(full, f)); } catch (e) {} }); } catch (e1) {}
+    });
+  } catch (e2) {}
+}
+function clearRenders(dir) {
+  if (!dir) return;
+  try { fs.readdirSync(dir).forEach(function (f) { if (/\.wav$/i.test(f)) try { fs.unlinkSync(path.join(dir, f)); } catch (e) {} }); } catch (e1) {}
+}
 function bundled(n) { return path.join(os.homedir(), "Library", "Application Support", "PenyToolkit", "bin", n); }
 var FFMPEG = [bundled("ffmpeg"), "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"];
 var PYTHON = [bundled("python3"), "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"];
@@ -69,8 +104,10 @@ function limit(c, range) {
 }
 
 module.exports = function (api) {
-  var busy = null, range = null, say = api.status;
-  function jsx(p) { return api.evalSkill(p).then(function (r) { if (!r.ok) throw new Error("[" + p.action + "] " + r.error); return r.details; }); }
+  var busy = null, range = null, say = api.status, lock = null, useAme = true, runDir = null, renderLog = [];
+  // lock: the TOOLKIT COPY's sequence id once scanned; every later Premiere step names it.
+  function call(p) { if (lock && !p.sequenceId) p.sequenceId = lock; return api.evalSkill(p); }
+  function jsx(p) { return call(p).then(function (r) { if (!r.ok) throw new Error("[" + p.action + "] " + r.error); return r.details; }); }
   function tools() {
     var ff = FFMPEG.filter(fs.existsSync)[0];
     var py = PYTHON.filter(function (p) {
@@ -99,11 +136,44 @@ module.exports = function (api) {
       }) }));
     }).then(function (out) { var off = range ? range.a : 0; out.forEach(function (c) { c.a += off; c.b += off; }); return out; });
   }
+  // One render of `tracks` (every other track muted) from In to Out, or the whole sequence.
+  // Media Encoder first (Lee, 12 Dec 21:01: Premiere stays free while it renders); the mutes
+  // and In/Out stay on the copy until the file is there, then go back. The file must be as long
+  // as the range. Media Encoder not there, refusing, failing or giving a file of the wrong
+  // length: rendered in Premiere instead (exportAsMediaDirect, as before), and said so.
   function render(dir, name, tracks) {
-    var wav = path.join(dir, name + ".wav");
-    say("Level Dialogue: rendering (" + name + ")…");
-    return jsx({ action: "render", tracks: tracks, path: wav, range: range, preset: path.join(api.skillDir, "..", "sound-pass", "wav-float.epr") })
-      .then(function () { return wav; });
+    var wav = path.join(dir, name + ".wav"), preset = path.join(api.skillDir, "..", "sound-pass", "wav-float.epr"), t0 = Date.now();
+    function direct(why) {
+      if (why) say("Level Dialogue: " + why + "; rendering " + name + " in Premiere instead…");
+      else say("Level Dialogue: rendering (" + name + ")…");
+      try { fs.unlinkSync(wav); } catch (e) {}
+      return jsx({ action: "render", tracks: tracks, path: wav, range: range, preset: preset }).then(function () {
+        renderLog.push({ name: name, via: "premiere", why: why || undefined, s: Math.round((Date.now() - t0) / 100) / 10 });
+        return wav;
+      });
+    }
+    if (!useAme) return direct(null);
+    say("Level Dialogue: rendering " + name + " in Media Encoder (you can work in another sequence; leave the TOOLKIT COPY alone)…");
+    return call({ action: "queue", tracks: tracks, path: wav, range: range, preset: preset }).then(function (q) {
+      if (!q.ok) {
+        if (q.details && q.details.restored === false) throw new Error("[queue] " + q.error);
+        return direct("Media Encoder would not take the render (" + q.error + ")");
+      }
+      var d = q.details;
+      return ame.wait(d.jobId, wav, { timeoutMs: Math.max(20 * 60000, d.seconds * 1000 * 3),
+        onTick: function (ms) { if (ms % 15000 < 1000) say("Level Dialogue: Media Encoder rendering " + name + " (" + Math.round(ms / 1000) + " s)…"); } })
+        .then(function (w) {
+          return call({ action: "restore", saved: d.saved }).then(function (r) {
+            if (!r.ok) throw new Error("[restore] " + r.error);
+            if (!w.ok) return direct("Media Encoder: " + w.error);
+            var got = wavSeconds(wav);
+            if (got === null || Math.abs(got - d.seconds) > Math.max(0.5, d.seconds * 0.01))
+              return direct("Media Encoder's file is " + (got === null ? "unreadable" : got.toFixed(1) + " s long, not " + d.seconds.toFixed(1) + " s"));
+            renderLog.push({ name: name, via: "media encoder", s: Math.round((Date.now() - t0) / 100) / 10 });
+            return wav;
+          });
+        });
+    });
   }
   function changes(plan) {
     return plan.filter(function (c) { return c.action === "set"; }).map(function (c) {
@@ -119,7 +189,7 @@ module.exports = function (api) {
   function apply(list) {
     if (!list.length) return Promise.resolve();
     // Boosts are remembered even when some clip failed, so a re-run never adds a second Amplify.
-    return api.evalSkill({ action: "apply", clips: list }).then(function (r) {
+    return call({ action: "apply", clips: list }).then(function (r) {
       var d = r.details, b = readBoosts();
       ((d && d.boosts) || []).forEach(function (x) {
         var c = byId[x.track + ":" + x.id];
@@ -134,6 +204,7 @@ module.exports = function (api) {
   }
   function remember(s) {
     seqId = s.sequenceId || s.name;
+    if (s.sequenceId) lock = s.sequenceId;
     ourBoosts(seqId, s.clips);
     s.clips.forEach(function (c) { byId[c.track + ":" + c.id] = c; });
   }
@@ -169,12 +240,17 @@ module.exports = function (api) {
   function workDir() {
     var dir = path.join(WORK, new Date().toISOString().replace(/[:.]/g, "-"));
     fs.mkdirSync(dir, { recursive: true });
+    clearOldRenders(dir);
+    runDir = dir;
     return dir;
   }
   function finish(dir, report, summary) {
+    report.renders = renderLog;
+    var viaP = renderLog.filter(function (r) { return r.via === "premiere"; }).length;
+    if (useAme && renderLog.length) summary = summary.replace(/ Nothing saved\.$/, " " + (renderLog.length - viaP) + " of " + renderLog.length + " renders in Media Encoder" + (viaP ? " (" + viaP + " in Premiere: " + (renderLog.filter(function (r) { return r.why; })[0] || {}).why + ")" : "") + ". Nothing saved.");
     fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report, null, 1));
     say(summary);
-    return { ok: true, summary: summary, details: { workFolder: dir, range: range, levelled: report.levelled ? report.levelled.length : undefined, outside: report.outside.map(function (c) { return "A" + (c.track + 1) + " " + tc(c.a) + " speech " + c.loudness.toFixed(1) + " LUFS"; }) } };
+    return { ok: true, summary: summary, details: { workFolder: dir, range: range, sequenceId: lock, levelled: report.levelled ? report.levelled.length : undefined, outside: report.outside.map(function (c) { return "A" + (c.track + 1) + " " + tc(c.a) + " speech " + c.loudness.toFixed(1) + " LUFS"; }) } };
   }
 
   // "Target loudness" box: blank means DEFAULT_TARGET; anything else must read as -30 to -6.
@@ -187,6 +263,7 @@ module.exports = function (api) {
     var tg = targetOf(params.target);
     if (tg === null) return Promise.resolve({ ok: false, error: "Target loudness \"" + params.target + "\" not understood (-30 to -6 LUFS, e.g. -16). Nothing was changed." });
     TARGET = tg;
+    useAme = params.ame !== false; lock = null; renderLog = [];
     var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = params.onlyListed ? [] : parseTracks(params.check, "A18, A19"), dir;
     // "Only the dialogue tracks listed" (Lee, 12 Dec 20:51): the mixed tracks are skipped, so
     // none of their one-track renders runs and nothing on them changes.
@@ -259,6 +336,7 @@ module.exports = function (api) {
   // Second button: marked clips whose Audio Gain has gone up since they were marked.
   function marked() {
     TARGET = DEFAULT_TARGET;
+    useAme = params.ame !== false; lock = null; renderLog = [];
     var t = tools(), dir = workDir(), todo = [], waiting = [], markers;
     range = null; say = api.status;
     return jsx({ action: "marked" }).then(function (m) {
@@ -290,11 +368,18 @@ module.exports = function (api) {
   function guard(name, fn) {
     return function (params) {
       busy = name;
+      runDir = null;
       return new Promise(function (ok) { ok(fn(params || {})); }).catch(function (e) {
+        clearRenders(runDir); // a stopped run's renders go now, not at the next run
         say("Level Dialogue stopped: " + e.message);
         return { ok: false, error: "Level Dialogue stopped: " + e.message };
       }).then(function (r) { busy = null; return r; });
     };
   }
-  return { actions: { run: guard("Level Dialogue", run), marked: guard("Level marked clips", marked) }, busy: function () { return busy; } };
+  // The combined button, before Duck Music: the copy this run levelled back in front.
+  function frontAction(params) {
+    if (!params || !params.sequenceId) return Promise.resolve({ ok: false, error: "No sequence id." });
+    return api.evalSkill({ action: "front", sequenceId: params.sequenceId });
+  }
+  return { actions: { run: guard("Level Dialogue", run), marked: guard("Level marked clips", marked), front: frontAction }, busy: function () { return busy; } };
 };

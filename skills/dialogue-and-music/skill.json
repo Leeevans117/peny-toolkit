@@ -1,7 +1,7 @@
 {
   "id": "dialogue-and-music",
   "name": "Level dialogue + duck music",
-  "description": "Both audio passes in one go on one safe copy: Level Dialogue first (each clip's speech to the target loudness, -16 LUFS unless set, quiet phrases raised, Amplify where Volume is not enough), then Duck Music on the same copy, so the music dips under the levelled dialogue (-6 dB clip gain, music Volume -14 dB under speech, -20 dB in total, fades 0.6 s; NAT only where it holds speech). Tick \"Only between In and Out\" to change only what plays between the sequence's In and Out points. One progress bar and one summary; each pass also writes its own report. Nothing is saved.",
+  "description": "Both audio passes in one go on one safe copy: Level Dialogue first (each clip's speech to the target loudness, -16 LUFS unless set, quiet phrases raised, Amplify where Volume is not enough), then Duck Music on the same copy, so the music dips under the levelled dialogue (-6 dB clip gain, music Volume -14 dB under speech, -20 dB in total, fades 0.6 s; NAT only where it holds speech). Tick \"Only between In and Out\" to change only what plays between the sequence's In and Out points. One progress bar and one summary; each pass also writes its own report. Nothing is saved. Renders go through Media Encoder by default, so Premiere stays free: work in any other sequence meanwhile, but leave the TOOLKIT COPY alone (its track mutes change during each render), and don't switch sequences during the short music step at the end. If Media Encoder is not there or its file is wrong, that render is done in Premiere instead and the summary says so.",
   "order": 7.35,
   "icon": "icon.svg",
   "tint": [
@@ -30,6 +30,12 @@
       "id": "onlyListed",
       "type": "checkbox",
       "label": "Only the tracks I list (ignore all other tracks)",
+      "default": true
+    },
+    {
+      "id": "ame",
+      "type": "checkbox",
+      "label": "Render in Media Encoder (keep working in another sequence; leave the TOOLKIT COPY alone)",
       "default": true
     },
     {
