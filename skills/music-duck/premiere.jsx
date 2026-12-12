@@ -1,10 +1,11 @@
 // Duck music under dialogue, Premiere side. The panel (panel.js) calls this with params.action:
 //   "copy"   - Make safe copy unless the active sequence already is a TOOLKIT COPY (as Sound Pass).
+//   "range"  - read only: the active sequence's In/Out (T.inOut) for "In to Out only".
 //   "tracks" - read only: every audio track's index, name and mute.
 //   "scan"   - read only: every audio clip (track, key = "track:startTicks", nodeId, name,
 //              start/end, in point, speed, enabled, media file, clip gain from QE). For the
 //              tracks in params.detail (the NAT track) also its Volume > Level in sequence time
-//              and the media pieces it plays (a nested sequence: the clips inside it, one level).
+//              and the media pieces it plays; params.volumes: tracks whose clips' Volume curve is read too (a nested sequence: the clips inside it, one level).
 //   "gain"   - on a TOOLKIT COPY: tries to set clip gain to params.target dB through QE
 //              staticClipGain on the first clip, reads it back, and only if that took does the
 //              same for the rest. Returns every clip's gain before and after and the path used:
@@ -14,6 +15,8 @@
 //              clears the clip's Volume > Level keyframes, then sets one value or the keys
 //              (t in sequence seconds; key time = in point + (t - start) x speed) and reads
 //              every one back.
+//              With c.range [a, b] (In to Out only) the keys outside it stay as they are and
+//              only those strictly inside go; keys marked hold take the clip's value there now.
 //   "probe"  - read only: one clip's Volume > Level keys (test hook, params.track, params.nodeId).
 // Volume > Level: value 0.17783 = 0 dB, dB = 20 log10(v) + 15 (Sound Pass, checked by render).
 (function () {
@@ -24,6 +27,7 @@
     if (action === "copy") return copy();
     var seq = T.activeSequence();
     if (!seq) return T.fail("No active sequence. Open the sequence first.");
+    if (action === "range") { var rg = T.inOut(seq); return T.ok(rg.set ? "In " + T.fmt(rg.a) + ", Out " + T.fmt(rg.b) + "." : "No In or Out marked.", rg); }
     if (action === "tracks") return tracks(seq);
     if (action === "scan") return scan(seq, params);
     if (action === "gain") return gain(seq, params);
@@ -140,6 +144,8 @@
   function scan(seq, params) {
     var detail = {}, d, items = qeItems(seq), clips = [], notes = [];
     for (d = 0; d < (params.detail || []).length; d++) detail[params.detail[d]] = true;
+    var curves = {};
+    for (d = 0; d < (params.volumes || []).length; d++) curves[params.volumes[d]] = true;
     for (var t = 0; t < seq.audioTracks.numTracks; t++) {
       var cl = seq.audioTracks[t].clips;
       for (var c = 0; c < cl.numItems; c++) {
@@ -150,6 +156,7 @@
           disabled: dis, media: nest ? "" : mediaPath(it), nested: !!nest, gainDb: gainOf(items[key]) };
         var lv = levelParam(it);
         rec.keyframed = !!(lv && lv.isTimeVarying());
+        if (curves[t] && !detail[t]) rec.volume = volumeCurve(it);
         if (detail[t]) {
           rec.volume = volumeCurve(it);
           rec.pieces = nest ? nestedPieces(nest, it, notes)
@@ -205,13 +212,30 @@
       var lv = levelParam(it);
       if (!lv) { rec.error = "no Volume > Level"; out.push(rec); failed++; continue; }
       rec.hadKeys = lv.isTimeVarying();
-      if (lv.isTimeVarying()) lv.setTimeVarying(false);
+      var start = it.start.seconds, inp = it.inPoint.seconds, sp = speedOf(it);
+      if (c.range) {
+        // In to Out only: keys outside c.range (sequence seconds) stay exactly as they are; the
+        // ones inside it go, and the plan's keys (which hold the old level on the range's
+        // edges) take their place.
+        var m0 = inp + (c.range[0] - start) * sp + 1e-4, m1 = inp + (c.range[1] - start) * sp - 1e-4, kept = 0;
+        // Edge keys (hold) take the exact value the clip has there now, not the plan's rounded one.
+        for (var kh = 0; c.keys && kh < c.keys.length; kh++) if (c.keys[kh].hold) {
+          var th = new Time(); th.seconds = inp + (c.keys[kh].t - start) * sp;
+          c.keys[kh].raw = Number(lv.isTimeVarying() ? lv.getValueAtTime(th) : lv.getValue());
+        }
+        if (lv.isTimeVarying()) {
+          var old = lv.getKeys();
+          for (var ko = 0; old && ko < old.length; ko++) {
+            if (old[ko].seconds > m0 && old[ko].seconds < m1) lv.removeKey(old[ko]); else kept++;
+          }
+        } else lv.setTimeVarying(true);
+        rec.kept = kept;
+      } else if (lv.isTimeVarying()) lv.setTimeVarying(false);
       if (c.keys && c.keys.length) {
-        lv.setTimeVarying(true);
-        var start = it.start.seconds, inp = it.inPoint.seconds, sp = speedOf(it);
+        if (!lv.isTimeVarying()) lv.setTimeVarying(true);
         for (var k = 0; k < c.keys.length; k++) {
           var tm = new Time(); tm.seconds = inp + (c.keys[k].t - start) * sp;
-          var v = toRaw(c.keys[k].db);
+          var v = c.keys[k].raw !== undefined ? c.keys[k].raw : toRaw(c.keys[k].db);
           lv.addKey(tm);
           lv.setValueAtKey(tm, v, true);
           var got = Number(lv.getValueAtKey(tm));

@@ -1,0 +1,25 @@
+{
+  "id": "dialogue-and-music",
+  "name": "Level dialogue + duck music",
+  "description": "Both audio passes in one go on one safe copy: Level Dialogue first (each clip's speech to -20 LUFS, quiet phrases raised, Amplify where Volume is not enough), then Duck Music on the same copy, so the music dips under the levelled dialogue (-6 dB clip gain, -18 dB under speech, NAT only where it holds speech). Tick \"Only between In and Out\" to change only what plays between the sequence's In and Out points. One progress bar and one summary; each pass also writes its own report. Nothing is saved.",
+  "order": 7.35,
+  "icon": "icon.svg",
+  "tint": ["#1c1c1e", "#000000"],
+  "progress": true,
+  "panel": "panel.js",
+  "inputs": [
+    { "id": "tracks", "label": "Dialogue tracks to level", "placeholder": "A5-A16" },
+    { "id": "check", "label": "Mixed tracks (speech checked first)", "placeholder": "A18, A19" },
+    { "id": "musicTracks", "label": "Music tracks", "placeholder": "A1-A4" },
+    { "id": "dialogueTracks", "label": "Dialogue tracks the music ducks under (NAT read for speech)", "placeholder": "A5-A17" },
+    { "id": "inOut", "type": "checkbox", "label": "Only between In and Out", "default": false }
+  ],
+  "actions": [
+    {
+      "id": "run",
+      "label": "Level dialogue + duck music",
+      "style": "primary",
+      "confirm": "Level the dialogue and then duck the music on one safe copy of this sequence? Dialogue clips get new Volume keys (and Amplify where needed); music clips go to -6 dB with new Volume keyframes, dipping to -18 dB under dialogue. With \"Only between In and Out\" ticked nothing outside In to Out changes. Only the TOOLKIT COPY changes; nothing is saved."
+    }
+  ]
+}

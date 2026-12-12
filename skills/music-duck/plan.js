@@ -164,6 +164,44 @@ function plan(opts) {
   return { stretches: st, curve: keys, clips: clips, settings: o };
 }
 
+// In to Out only (Lee, 12 Dec 2026). The range [a, b] in sequence seconds; clips are kept or
+// left out by overlap(), and a clip that crosses an edge gets edgeKeys() instead of its plan.
+var BLEND = 0.5; // s inside the range to go from the clip's old level to the new curve
+function overlaps(c, range) { return !range || (c.end > range.a + 1e-3 && c.start < range.b - 1e-3); }
+function crosses(c, range, frame) { return !!range && (c.start < range.a - 1e-3 || c.end - (frame || 0) > range.b + 1e-3); }
+// pc: the clip's plan (static or keys [{t, db}], Volume dB in sequence time); old: its Volume
+// now as [[t, dB]] (one pair when not keyframed). -> {range: [lo, hi], keys: [{t, db}]}: a key
+// on each range edge inside the clip holding the old value (so nothing outside changes), the
+// new curve between them, and a BLEND s straight line where the two differ. No key in a hold.
+function edgeKeys(pc, old, range, frame) {
+  frame = frame || 0.04;
+  var last = pc.end - frame, lo = Math.max(range.a, pc.start), hi = Math.min(range.b, last);
+  var newK = pc.static !== null && pc.static !== undefined ? [[pc.start, pc.static]] : pc.keys.map(function (k) { return [k.t, k.db]; });
+  var oldK = old && old.length ? old : [[pc.start, 0]];
+  function nv(t) { return r1(valueAt(newK, t)); }
+  function ov(t) { return r1(valueAt(oldK, t)); }
+  var atLo = range.a > pc.start + 1e-3, atHi = range.b < last - 1e-3;
+  var blend = Math.min(BLEND, (hi - lo) / 4), pts = [], a2 = lo, b2 = hi;
+  if (atLo) {
+    pts.push({ t: r3(lo), db: ov(lo), edge: true });
+    if (Math.abs(nv(lo) - ov(lo)) >= SAME) { a2 = lo + blend; pts.push({ t: r3(a2), db: nv(a2) }); }
+  } else pts.push({ t: r3(lo), db: nv(lo) });
+  newK.forEach(function (k) { if (k[0] > a2 + 1e-3 && k[0] < (atHi && Math.abs(nv(hi) - ov(hi)) >= SAME ? hi - blend : hi) - 1e-3) pts.push({ t: r3(k[0]), db: r1(k[1]) }); });
+  if (atHi) {
+    if (Math.abs(nv(hi) - ov(hi)) >= SAME) { b2 = hi - blend; pts.push({ t: r3(b2), db: nv(b2) }); }
+    pts.push({ t: r3(hi), db: ov(hi), edge: true });
+  } else pts.push({ t: r3(hi), db: nv(hi) });
+  // No key in the middle of a hold (edge keys stay: they pin the old level outside).
+  var out = pts.filter(function (p, i) {
+    return p.edge || i === 0 || i === pts.length - 1 || !(Math.abs(pts[i - 1].db - p.db) < SAME && Math.abs(pts[i + 1].db - p.db) < SAME);
+  });
+  // The first / last key of a clip that starts / ends inside the range is held out to its edge
+  // by Premiere: drop it when it repeats its neighbour.
+  if (!atLo && out.length > 1 && Math.abs(out[0].db - out[1].db) < SAME) out.shift();
+  if (!atHi && out.length > 1 && Math.abs(out[out.length - 1].db - out[out.length - 2].db) < SAME) out.pop();
+  return { range: [r3(lo), r3(hi)], keys: out.map(function (p) { return p.edge ? { t: p.t, db: p.db, hold: true } : { t: p.t, db: p.db }; }) };
+}
+
 // "A1-A4", "A1, A2 A3", "1-4" -> {0: true, ..., 3: true}; null when nothing usable.
 function trackSet(text) {
   var s = String(text || "").toUpperCase().replace(/\bTO\b/g, "-").replace(/\s*-\s*/g, "-"), out = {}, any = false;
@@ -208,5 +246,5 @@ function regionsFrom(scan, rl, natRegions, levels) {
   return out;
 }
 
-module.exports = { plan: plan, trackSet: trackSet, isLight: isLight, isNat: isNat, roles: roles, regionsFrom: regionsFrom, steps: steps, fillGaps: fillGaps, envelope: envelope, corners: corners, thin: thin, valueAt: valueAt,
+module.exports = { plan: plan, overlaps: overlaps, crosses: crosses, edgeKeys: edgeKeys, BLEND: BLEND, trackSet: trackSet, isLight: isLight, isNat: isNat, roles: roles, regionsFrom: regionsFrom, steps: steps, fillGaps: fillGaps, envelope: envelope, corners: corners, thin: thin, valueAt: valueAt,
   UP: UP, FULL: FULL, LIGHT: LIGHT, GAP_FILL: GAP_FILL, DOWN_RAMP: DOWN_RAMP, UP_RAMP: UP_RAMP, UP_DELAY: UP_DELAY };

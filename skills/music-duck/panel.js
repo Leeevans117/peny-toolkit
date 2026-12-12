@@ -85,14 +85,26 @@ module.exports = function (api) {
     var musicText = params.musicTracks || "A1-A4", dialogueText = params.dialogueTracks || "A5-A17";
     if (!P.trackSet(musicText)) return Promise.resolve({ ok: false, error: "Music tracks \"" + musicText + "\" not understood (e.g. A1-A4)." });
     if (!P.trackSet(dialogueText)) return Promise.resolve({ ok: false, error: "Dialogue tracks \"" + dialogueText + "\" not understood (e.g. A5-A17)." });
-    var t0 = Date.now(), dir = null, copyInfo, tr, rl, scan, nat = [], det = { clips: [], missing: [] }, gains, music, plan, regions, written = [];
+    var say = typeof params.onStatus === "function" ? params.onStatus : api.status;
+    var t0 = Date.now(), dir = null, copyInfo, range = null, crossing = {}, tr, rl, scan, nat = [], det = { clips: [], missing: [] }, gains, music, plan, regions, written = [];
     var report = { started: new Date().toISOString(), settings: { musicTracks: musicText, dialogueTracks: dialogueText, up: P.UP, full: P.FULL, light: P.LIGHT,
       gapFill: P.GAP_FILL, downRamp: P.DOWN_RAMP, upRamp: P.UP_RAMP, upDelay: P.UP_DELAY, gainTarget: GAIN_TARGET } };
     var task = null;
-    function step(id) { if (task) task.step(id); }
+    function step(id) { if (task) task.step(id); if (typeof params.onStep === "function") params.onStep(id); }
     busy = "Duck music";
 
-    return jsx({ action: "copy" }).then(function (c) {
+    // In to Out only: the range Lee marked, read before the copy is made (or the one the
+    // combined button passes in); none marked stops before anything changes.
+    var first = params.inOut && !params.range ? jsx({ action: "range" }) : Promise.resolve(null);
+    return first.then(function (rr) {
+      if (params.inOut) {
+        var rg = params.range || (rr && rr.details);
+        if (!rg || !rg.set) throw { stop: "In to Out only is ticked but no In or Out point is marked on this sequence. Mark them (I and O) or untick the box; nothing was changed." };
+        range = { a: rg.a, b: rg.b };
+        report.settings.range = range;
+      }
+      return jsx({ action: "copy" });
+    }).then(function (c) {
       copyInfo = c.details;
       return jsx({ action: "tracks" });
     }).then(function (r) {
@@ -101,27 +113,33 @@ module.exports = function (api) {
       rl = P.roles(tr.tracks, musicText, dialogueText);
       var natRoles = rl.filter(function (x) { return x.role === "nat"; });
       var clipCount = tr.tracks.reduce(function (s, x) { return s + x.clips; }, 0);
-      task = new StepTask({ title: "Duck music", steps: STEPS, size: Math.max(1, clipCount), defaults: STEP_DEFAULTS,
+      // Run from the Level dialogue + Duck music button: that button draws the one progress bar.
+      if (!params.embedded) task = new StepTask({ title: "Duck music", steps: STEPS, size: Math.max(1, clipCount), defaults: STEP_DEFAULTS,
         historyFile: path.join(os.homedir(), ".peny-toolkit", "music-duck-eta.json"), onProgress: api.progress || function () {} });
       step("copy");
       step("scan");
-      api.status("Duck music: reading " + clipCount + " audio clips on \"" + tr.sequence + "\"…");
+      say("Duck music: reading " + clipCount + " audio clips on \"" + tr.sequence + "\"…");
       dir = path.join(os.homedir(), "PenyToolkit-scratch", "music-duck", String(tr.sequence).replace(/[\/:\\]/g, "_").slice(0, 80) + "-" + new Date().toISOString().replace(/[:.]/g, "-"));
       fs.mkdirSync(dir, { recursive: true });
       report.tracks = rl;
       if (natRoles.length > 1) report.note = "More than one dialogue track has NAT in its name: " + natRoles.map(function (x) { return x.label; }).join(", ") + "; all are read for speech.";
-      return jsx({ action: "scan", detail: natRoles.filter(function (x) { return !x.muted; }).map(function (x) { return x.index; }) });
+      return jsx({ action: "scan", detail: natRoles.filter(function (x) { return !x.muted; }).map(function (x) { return x.index; }),
+        volumes: range ? rl.filter(function (x) { return x.role === "music"; }).map(function (x) { return x.index; }) : [] });
     }).then(function (r) {
       scan = r.details;
       report.scanNotes = scan.notes;
       var byIndex = {};
       rl.forEach(function (x) { byIndex[x.index] = x; });
-      music = scan.clips.filter(function (c) { return byIndex[c.track] && byIndex[c.track].role === "music"; });
-      if (!music.length) throw { stop: "No music clips on " + musicText + " in \"" + scan.sequence + "\"." };
-      nat = scan.clips.filter(function (c) { var x = byIndex[c.track]; return x && x.role === "nat" && !x.muted && !c.disabled; });
+      music = scan.clips.filter(function (c) { return byIndex[c.track] && byIndex[c.track].role === "music" && P.overlaps(c, range); });
+      if (!music.length) throw { stop: "No music clips on " + musicText + (range ? " between In (" + fmt(range.a) + ") and Out (" + fmt(range.b) + ")" : "") + " in \"" + scan.sequence + "\"." };
+      var fr = scan.fps > 0 ? 1 / scan.fps : 0.04;
+      music.forEach(function (c) { if (P.crosses(c, range, fr)) crossing[c.key] = true; });
+      // NAT speech only matters in the range (and the few seconds a ramp reaches past it).
+      var near = range ? { a: range.a - 5, b: range.b + 5 } : null;
+      nat = scan.clips.filter(function (c) { var x = byIndex[c.track]; return x && x.role === "nat" && !x.muted && !c.disabled && P.overlaps(c, near); });
       step("nat");
       if (!nat.length) return null;
-      api.status("Duck music: listening to " + nat.length + " NAT clip(s) for speech…");
+      say("Duck music: listening to " + nat.length + " NAT clip(s) for speech…");
       return detect(python, { ffmpeg: ffmpeg, work: dir, clips: nat.map(function (c) {
         return { id: c.key, start: c.start, end: c.end, gainDb: typeof c.gainDb === "number" ? c.gainDb : 0, volume: c.volume, pieces: c.pieces };
       }) });
@@ -130,11 +148,13 @@ module.exports = function (api) {
       if (d) { det = d; d.clips.forEach(function (c) { natRegions[c.id] = c.regions; }); }
       regions = P.regionsFrom(scan, rl, natRegions);
       step("gain");
-      api.status("Duck music: music clip gain to " + GAIN_TARGET + " dB…");
-      return jsx({ action: "gain", target: GAIN_TARGET, clips: music.map(function (c) { return { key: c.key }; }) });
+      say("Duck music: music clip gain to " + GAIN_TARGET + " dB…");
+      // A clip crossing In or Out keeps its clip gain (gain is the whole clip); Volume carries it.
+      return jsx({ action: "gain", target: GAIN_TARGET, clips: music.filter(function (c) { return !crossing[c.key]; }).map(function (c) { return { key: c.key }; }) });
     }).then(function (g) {
       gains = {};
       g.details.clips.forEach(function (c) { gains[c.key] = c; });
+      music.forEach(function (c) { if (crossing[c.key]) gains[c.key] = { key: c.key, before: c.gainDb, after: c.gainDb, path: "volume", note: "crosses " + (c.start < range.a ? "In" : "Out") + ": clip gain left, only In to Out changed" }; });
       report.gain = { writes: g.details.gainWrites, test: g.details.test };
       plan = P.plan({ regions: regions, frame: scan.fps > 0 ? 1 / scan.fps : 0.04,
         music: music.map(function (c) { var x = gains[c.key] || {}; return { key: c.key, start: c.start, end: c.end, gainDb: typeof x.after === "number" ? x.after : null }; }) });
@@ -144,14 +164,18 @@ module.exports = function (api) {
       var batches = [], cur = [];
       plan.clips.forEach(function (pc) {
         var c = byKey[pc.key];
-        cur.push(pc.static !== null ? { track: c.track, nodeId: c.nodeId, "static": pc.static } : { track: c.track, nodeId: c.nodeId, keys: pc.keys.map(function (x) { return { t: x.t, db: x.db }; }) });
+        if (crossing[pc.key]) {
+          var ek = P.edgeKeys(pc, c.volume, range, scan.fps > 0 ? 1 / scan.fps : 0.04);
+          pc.edge = ek;
+          cur.push({ track: c.track, nodeId: c.nodeId, range: ek.range, keys: ek.keys });
+        } else cur.push(pc.static !== null ? { track: c.track, nodeId: c.nodeId, "static": pc.static } : { track: c.track, nodeId: c.nodeId, keys: pc.keys.map(function (x) { return { t: x.t, db: x.db }; }) });
         if (cur.length >= CHUNK) { batches.push(cur); cur = []; }
       });
       if (cur.length) batches.push(cur);
       var chain = Promise.resolve();
       batches.forEach(function (b, i) {
         chain = chain.then(function () {
-          api.status("Duck music: writing Volume on music clips " + (i * CHUNK + 1) + "-" + (i * CHUNK + b.length) + " of " + plan.clips.length + "…");
+          say("Duck music: writing Volume on music clips " + (i * CHUNK + 1) + "-" + (i * CHUNK + b.length) + " of " + plan.clips.length + "…");
           return api.evalSkill({ action: "keys", clips: b }).then(function (r) { written = written.concat((r.details && r.details.clips) || []); if (!r.ok) report.keysError = (report.keysError ? report.keysError + "; " : "") + r.error; });
         });
       });
@@ -173,7 +197,7 @@ module.exports = function (api) {
         if (w.error) notes.push(w.error);
         if (w.bad && w.bad.length) notes.push(w.bad.length + " value(s) did not read back");
         return { track: "A" + (c.track + 1), clip: c.name, start: fmt(c.start), end: fmt(c.end), gainBefore: g.before, gainAfter: g.after, gainPath: g.path || "",
-          ducked: pc.ducked ? "yes" : "no", volume: pc.static !== null ? "static " + pc.static + " dB" : pc.keys.length + " keys", hadKeyframes: w.hadKeys ? "yes" : "no",
+          ducked: pc.ducked ? "yes" : "no", volume: pc.edge ? pc.edge.keys.length + " keys between " + fmt(pc.edge.range[0]) + " and " + fmt(pc.edge.range[1]) + " (rest of the clip as it was)" : pc.static !== null ? "static " + pc.static + " dB" : pc.keys.length + " keys", hadKeyframes: w.hadKeys ? "yes" : "no",
           written: w.set || 0, notes: notes.join("; ") };
       });
       var natFound = det.clips.reduce(function (s, c) { return s + c.regions.length; }, 0);
@@ -181,13 +205,14 @@ module.exports = function (api) {
       var paths = { gain: 0, volume: 0 };
       rows.forEach(function (r) { if (r.gainPath) paths[r.gainPath]++; });
       var ducked = rows.filter(function (r) { return r.ducked === "yes"; }).length, bad = rows.filter(function (r) { return /did not|not found|no Volume/.test(r.notes); }).length;
-      var keyCount = plan.clips.reduce(function (s, c) { return s + c.keys.length; }, 0);
+      var keyCount = plan.clips.reduce(function (s, c) { return s + (c.edge ? c.edge.keys.length : c.keys.length); }, 0);
       report.regions = regions; report.stretches = plan.stretches; report.curve = plan.curve; report.nat = det; report.clips = rows;
       report.seconds = Math.round((Date.now() - t0) / 1000);
       fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report, null, 1));
       fs.writeFileSync(path.join(dir, "clips.csv"), csv(rows));
       fs.writeFileSync(path.join(dir, "stretches.csv"), "start,end,level_dB\n" + plan.stretches.map(function (s) { return [fmt(s.a), fmt(s.b), s.level].join(","); }).join("\n") + "\n");
-      var summary = "Ducked " + ducked + " of " + rows.length + " music clip(s) on \"" + scan.sequence + "\"" + (copyInfo.made ? " (new safe copy; the original is untouched)" : "") +
+      var summary = "Ducked " + ducked + " of " + rows.length + " music clip(s) on \"" + scan.sequence + "\"" +
+        (range ? " between In " + fmt(range.a) + " and Out " + fmt(range.b) + " (nothing outside changed" + (Object.keys(crossing).length ? "; " + Object.keys(crossing).length + " clip(s) crossing an edge keep their level outside it" : "") + ")" : "") + (copyInfo.made ? " (new safe copy; the original is untouched)" : "") +
         ": " + plan.stretches.length + " ducked stretch(es) from " + regions.length + " region(s)" +
         "; NAT speech: " + natFound + " region(s) in " + natWith + " of " + nat.length + " NAT clip(s)" + (det.missing.length ? " (" + det.missing.length + " piece(s) without a media file left out)" : "") +
         "; gain path: " + (paths.gain ? paths.gain + " clip(s) clip gain " + GAIN_TARGET + " dB" : "") + (paths.gain && paths.volume ? ", " : "") +
@@ -196,13 +221,13 @@ module.exports = function (api) {
         (bad ? ". " + bad + " clip(s) did not take their Volume (see the report)" : "") +
         (report.note ? ". " + report.note : "") +
         ". Took " + report.seconds + " s. Report: " + path.join(dir, "clips.csv");
-      api.status(summary);
+      say(summary);
       return { ok: !bad && !report.keysError, summary: summary, error: report.keysError ? summary + " " + report.keysError : summary,
-        details: { sequence: scan.sequence, workFolder: dir, ducked: ducked, musicClips: rows.length, stretches: plan.stretches.length, regions: regions.length,
+        details: { sequence: scan.sequence, range: range, workFolder: dir, ducked: ducked, musicClips: rows.length, stretches: plan.stretches.length, regions: regions.length,
           natRegions: natFound, natClips: nat.length, gainPaths: paths, gain: report.gain, keyframes: keyCount, clips: rows } };
     }).catch(function (e) {
       var msg = e && e.stop ? e.stop : "Duck music stopped: " + (e && e.message ? e.message : String(e));
-      api.status(msg);
+      say(msg);
       return { ok: false, error: msg, details: { workFolder: dir, more: e && e.details ? e.details : null } };
     }).then(function (r) { if (task) task.done(!!r.ok); busy = null; return r; });
   }

@@ -129,6 +129,19 @@ var PenyToolkit = $.global.PenyToolkit;
     return n.length >= T.COPY_SUFFIX.length && n.substr(n.length - T.COPY_SUFFIX.length) === T.COPY_SUFFIX;
   };
 
+  // The sequence's In/Out in seconds: {a, b, end, set}. An edge that is not marked reads as
+  // 0 / negative (In) or 0 / negative / past the end (Out) and counts as the sequence's start or
+  // end; set is false when neither edge is marked. (Duck Music / Level Dialogue "In to Out only".)
+  T.inOut = function (seq) {
+    var end = T.sec(seq.end), a = -1, b = -1;
+    try { a = T.sec(seq.getInPointAsTime().ticks); } catch (e) { try { a = parseFloat(seq.getInPoint()); } catch (e1) {} }
+    try { b = T.sec(seq.getOutPointAsTime().ticks); } catch (e2) { try { b = parseFloat(seq.getOutPoint()); } catch (e3) {} }
+    if (isNaN(a) || a < 0.001) a = 0;
+    if (isNaN(b) || b <= 0.001 || b > end - 0.001) b = end;
+    if (b <= a) return { a: 0, b: end, end: end, set: false };
+    return { a: a, b: b, end: end, set: a > 0 || b < end };
+  };
+
   // Fingerprint of a sequence's timeline (track and clip counts, names, edges) so
   // a caller can show a sequence was not changed by an operation.
   T.fingerprint = function (seq) {

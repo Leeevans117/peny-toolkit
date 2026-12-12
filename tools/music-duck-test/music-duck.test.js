@@ -95,6 +95,45 @@ test("regions: muted dialogue tracks and disabled clips are left out", function 
   assert.deepEqual(r.map(function (x) { return [x.a, x.b, x.level]; }), [[1, 2, -18], [9, 10, -18]]);
 });
 
+// Lee's screenshot (12 Dec, the eased version): keys strung along a flat hold. A hold that runs
+// across several dialogue clips, short NAT speech gaps and a music clip edit must carry no keys.
+test("Lee's 12 Dec screenshot: a hold across several dialogue clips, NAT gaps and a music edit has no keys in it", function () {
+  var regions = [{ a: 10, b: 14, level: -18 }, { a: 14, b: 18.5, level: -18 }, { a: 20, b: 23, level: -18 }, // clips back to back, a 1.5 s gap
+    { a: 24.2, b: 25, level: -18 }, { a: 26.1, b: 27, level: -18 }, { a: 28, b: 31, level: -18 }, // NAT speech with short gaps
+    { a: 29, b: 40, level: -18 }];
+  var r = P.plan({ regions: regions, music: [{ key: "a", start: 0, end: 30, gainDb: -6 }, { key: "b", start: 30, end: 60, gainDb: -6 }] });
+  // One dip: down 9-10, hold 10-40.1, up 40.1-41.6. Clip a: 2 keys (the down ramp). Clip b: 2 keys (the up ramp).
+  assert.deepEqual(r.clips[0].keys.map(function (k) { return [k.t, k.db]; }), [[9, 0], [10, -12]]);
+  assert.deepEqual(r.clips[1].keys.map(function (k) { return [k.t, k.db]; }), [[40.1, -12], [41.6, 0]]);
+  // No key anywhere whose neighbours both hold its value (no key in a hold, no duplicates).
+  r.clips.forEach(function (c) {
+    for (var i = 1; i + 1 < c.keys.length; i++) assert.ok(!(c.keys[i - 1].db === c.keys[i].db && c.keys[i + 1].db === c.keys[i].db), JSON.stringify(c.keys));
+    for (var j = 1; j < c.keys.length; j++) assert.ok(c.keys[j].t > c.keys[j - 1].t);
+  });
+});
+
+test("In to Out: clips outside are left out, clips crossing an edge hold their old level outside it", function () {
+  var range = { a: 20, b: 60 };
+  assert.equal(P.overlaps({ start: 0, end: 15 }, range), false);
+  assert.equal(P.overlaps({ start: 60, end: 70 }, range), false); // starts on Out: nothing inside
+  assert.equal(P.overlaps({ start: 15, end: 30 }, range), true);
+  assert.equal(P.crosses({ start: 15, end: 30 }, range, 0.04), true);
+  assert.equal(P.crosses({ start: 30, end: 50 }, range, 0.04), false);
+  // Clip 15-30 at Volume 0 dB static, a dip 22-26 at -12 Volume: old level at 20, a 0.5 s blend only if it differs.
+  var pc = { start: 15, end: 30, static: null, keys: [{ t: 21, db: 0 }, { t: 22, db: -12 }, { t: 26.1, db: -12 }, { t: 27.6, db: 0 }] };
+  var e = P.edgeKeys(pc, [[15, 0]], range, 0.04);
+  assert.deepEqual(e.range, [20, 29.96]);
+  assert.deepEqual(e.keys.map(function (k) { return [k.t, k.db, !!k.hold]; }), [[20, 0, true], [21, 0, false], [22, -12, false], [26.1, -12, false], [27.6, 0, false]]);
+  // Old level -3 dB (Lee's keys): edge key holds -3, then 0.5 s to the new curve.
+  var e2 = P.edgeKeys(pc, [[16, -3], [18, -3]], range, 0.04);
+  assert.deepEqual(e2.keys.slice(0, 2).map(function (k) { return [k.t, k.db]; }), [[20, -3], [20.5, 0]]);
+  // Crossing Out: last key on Out holds the old level.
+  var pc3 = { start: 50, end: 70, static: null, keys: [{ t: 55, db: 0 }, { t: 56, db: -12 }, { t: 58, db: -12 }, { t: 59.5, db: 0 }] };
+  var e3 = P.edgeKeys(pc3, [[50, 2]], range, 0.04);
+  assert.deepEqual(e3.keys[e3.keys.length - 1], { t: 60, db: 2, hold: true });
+  assert.deepEqual(e3.keys[e3.keys.length - 2], { t: 59.5, db: 0 });
+});
+
 // ---- End to end against the fake Premiere ----
 function noiseWav(file) {
   // 20 s of quiet hiss: no speech anywhere.
@@ -193,6 +232,67 @@ test("end to end: when QE does take the gain write, clips go to -6 dB and Volume
   var vals = copy.audioTracks[0].clips[0]._level._keys.map(function (k) { return Math.round((20 * Math.log10(k.v) + 15) * 100) / 100; });
   assert.equal(vals[0], 0); assert.ok(vals.indexOf(-5) < 0, String(vals)); assert.ok(vals.indexOf(-12) >= 0, String(vals));
   assert.equal(h.P.main.audioTracks[0].clips[0]._gain, -10);
+});
+
+function inOutLayout() {
+  return [
+    { name: "Audio 1", clips: [{ name: "m-before.wav", start: 0, end: 15, gain: -6 }, { name: "m-crossIn.wav", start: 15, end: 30, gain: -6 },
+      { name: "m-inside.wav", start: 30, end: 50, gain: -10 }, { name: "m-crossOut.wav", start: 50, end: 70, gain: -6, volume: 2 }, { name: "m-after.wav", start: 75, end: 90, gain: -6 }] },
+    { name: "Audio 2", clips: [] }, { name: "Audio 3", clips: [] }, { name: "Audio 4", clips: [] },
+    { name: "Tony", clips: [{ name: "d-before.wav", start: 5, end: 10 }, { name: "d-in1.wav", start: 22, end: 26 }, { name: "d-in2.wav", start: 40, end: 45 }, { name: "d-after.wav", start: 62, end: 66 }] }];
+}
+function dbOf(v) { return Math.round((20 * Math.log10(v) + 15) * 100) / 100; }
+
+test("end to end, In to Out only: nothing outside In-Out changes; edges hold the old level", async function () {
+  var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "music duck io "));
+  var h = F.load({ name: "Ep 2", layout: inOutLayout(), inOut: [20, 60] });
+  // Lee's own keys on the clip crossing In: one before In (16 s), one inside (25 s).
+  var orig = h.P.main.audioTracks[0].clips;
+  orig[1]._level.setKeys([[1, 0.1], [10, 0.05]]); // media time = seconds into the clip (in point 0)
+  // The copy is made from this; take what the copy's clips look like before the run.
+  var p = panelWith(h, tmp);
+  var r = await p.mod.actions.run({ inOut: true, dialogueTracks: "A5" });
+  assert.equal(r.ok, true, r.error);
+  var copy = h.P.project.activeSequence, cl = copy.audioTracks[0].clips;
+  assert.equal(copy.name, "Ep 2 TOOLKIT COPY");
+  assert.deepEqual(r.details.range, { a: 20, b: 60 });
+  assert.equal(r.details.musicClips, 3);
+  // Outside: untouched (no change of any kind recorded on them).
+  ["m-before.wav", "m-after.wav"].forEach(function (n) { assert.ok(!h.P.mutations.some(function (m) { return m.indexOf(n) >= 0; }), n + ": " + h.P.mutations.join(", ")); });
+  assert.equal(cl[0]._level._tv, false); assert.equal(cl[4]._level._tv, false);
+  // Crossing In: Lee's key before In kept exactly, the level up to In exactly as it was.
+  var a = cl[1]._level, oldAt = function (x) { return 0.1 + (0.05 - 0.1) * (x - 1) / 9; };
+  assert.deepEqual(a._keys[0], { t: 1, v: 0.1 });
+  for (var x = 0; x <= 5; x += 0.25) near(a.getValueAtTime({ seconds: x }), x <= 1 ? 0.1 : oldAt(x), 1e-9, "crossIn media " + x);
+  assert.ok(!a._keys.some(function (k) { return Math.abs(k.t - 10) < 1e-6 && k.v === 0.05; }), "Lee's key inside the range replaced");
+  // ... and inside, the dip under Tony 22-26 (Volume -12 dB with gain -6: total -18).
+  near(dbOf(a.getValueAtTime({ seconds: 24 - 15 })), -12, 0.01);
+  // Crossing In keeps its gain (nothing outside may move); only the inside clip had a gain write tried.
+  assert.deepEqual(h.P.mutations.filter(function (m) { return /^staticClipGain/.test(m); }), ["staticClipGain m-inside.wav -6"]);
+  // Crossing Out (static +2 dB): from Out on still +2 dB, and a key on Out holds it.
+  var o = cl[3]._level;
+  assert.equal(o._tv, true);
+  for (var y = 10; y <= 20; y += 0.5) near(dbOf(o.getValueAtTime({ seconds: y })), 2, 0.001, "crossOut media " + y);
+  assert.ok(o._keys.some(function (k) { return Math.abs(k.t - 10) < 1e-6; }));
+  // d-after (62-66) is outside: its down ramp (61-62) is past Out, so it does not touch the copy.
+  // Inside clip: dip under Tony 40-45 (Volume -8 dB: gain stays -10 in the fake).
+  var vals = cl[2]._level._keys.map(function (k) { return dbOf(k.v); });
+  assert.ok(vals.indexOf(-8) >= 0, String(vals));
+  assert.match(r.summary, /between In 0:00:20\.0 and Out 0:01:00\.0/);
+  // Original untouched.
+  assert.equal(h.P.main.audioTracks[0].clips[3]._level._tv, false);
+  assert.deepEqual(orig[1]._level._keys, [{ t: 1, v: 0.1 }, { t: 10, v: 0.05 }]);
+});
+
+test("In to Out only with no In or Out marked: stops before changing anything", async function () {
+  var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "music duck io "));
+  var h = F.load({ name: "Ep 2", layout: inOutLayout() });
+  var p = panelWith(h, tmp);
+  var r = await p.mod.actions.run({ inOut: true, dialogueTracks: "A5" });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /no In or Out point is marked/);
+  assert.ok(!h.P.mutations.some(function (m) { return /^clone/.test(m); }), "no copy made");
+  assert.ok(!h.P.mutations.some(function (m) { return /setValue|addKey|removeKey|staticClipGain|timeVarying/.test(m); }), h.P.mutations.join(", "));
 });
 
 test("stops without changes when the copy is not active", async function () {

@@ -25,6 +25,8 @@ function make(opts) {
     p.addKey = function (t) { if (!p._tv) throw new Error("addKey when not time-varying"); if (!p._find(t)) { p._keys.push({ t: t.seconds, v: p._value }); p._keys.sort(function (a, b) { return a.t - b.t; }); } };
     p.setValueAtKey = function (t, v) { var k = p._find(t); if (!k) throw new Error("no key at " + t.seconds); k.v = Number(v); mut(owner + " " + name + " setValueAtKey"); };
     p.getValueAtKey = function (t) { var k = p._find(t); return k ? k.v : 0; };
+    p.removeKey = function (t) { var k = p._find(t); if (!k) throw new Error("no key at " + t.seconds); p._keys.splice(p._keys.indexOf(k), 1); mut(owner + " " + name + " removeKey"); };
+    p.getValueAtTime = function (t) { return p.at(t.seconds); };
     p.getKeys = function () { return p._tv ? p._keys.map(function (k) { return { seconds: k.t }; }) : null; };
     p.at = function (tSrc) { // value at a source time
       if (!p._tv || !p._keys.length) return p._value;
@@ -71,8 +73,13 @@ function make(opts) {
     var endSec = 0;
     for (var t = 0; t < s.audioTracks.numTracks; t++) for (var i = 0; i < s.audioTracks[t].clips.numItems; i++) endSec = Math.max(endSec, s.audioTracks[t].clips[i].end.seconds);
     s.end = time(endSec + 1).ticks;
-    s.getInPoint = function () { return s._in; }; s.getOutPoint = function () { return s._out; };
-    s.setInPoint = function (v) { s._in = v; }; s.setOutPoint = function (v) { s._out = v; };
+    // In/Out kept in ticks: setInPoint / setOutPoint take a ticks string (as magic-nest found in
+    // Premiere), getInPoint / getOutPoint give seconds. Unmarked reads as 0.
+    s._in = String(opts.inOut && layout === opts.layout ? Math.round(opts.inOut[0] * TPS) : 0);
+    s._out = String(opts.inOut && layout === opts.layout ? Math.round(opts.inOut[1] * TPS) : 0);
+    s.getInPoint = function () { return String(Number(s._in) / TPS); }; s.getOutPoint = function () { return String(Number(s._out) / TPS); };
+    s.getInPointAsTime = function () { return time(Number(s._in) / TPS); }; s.getOutPointAsTime = function () { return time(Number(s._out) / TPS); };
+    s.setInPoint = function (v) { s._in = String(v); mut("setInPoint " + v); }; s.setOutPoint = function (v) { s._out = String(v); mut("setOutPoint " + v); };
     var markers = [];
     s.markers = {
       getFirstMarker: function () { return markers[0]; },
@@ -86,7 +93,7 @@ function make(opts) {
       var c = seq(s.name + " Copy", layout);
       for (var t = 0; t < s.audioTracks.numTracks; t++) for (var i = 0; i < s.audioTracks[t].clips.numItems; i++) {
         var a = s.audioTracks[t].clips[i], b = c.audioTracks[t].clips[i];
-        b._gain = a._gain; b._level._value = a._level._value; b._level._tv = a._level._tv; b._level._keys = a._level._keys.map(function (k) { return { t: k.t, v: k.v }; });
+        b._gain = a._gain; b._source = a._source; b._level._value = a._level._value; b._level._tv = a._level._tv; b._level._keys = a._level._keys.map(function (k) { return { t: k.t, v: k.v }; });
       }
       seqs.push(c); seqs.numSequences = seqs.length; mut("clone " + s.name);
       return true;
@@ -95,15 +102,18 @@ function make(opts) {
     return s;
   }
   function render(s, file) {
-    var n = Math.round(Number(s.end) / TPS * SR), mix = new Float32Array(n);
+    // Renders In to Out (the panel always marks them first), the wav starting at In.
+    var a = Number(s._in) / TPS, b = Number(s._out) / TPS;
+    if (!(b > a)) { a = 0; b = Number(s.end) / TPS; }
+    var off = Math.round(a * SR), n = Math.round((b - a) * SR), mix = new Float32Array(n);
     for (var t = 0; t < s.audioTracks.numTracks; t++) {
       var tr = s.audioTracks[t];
       if (tr.isMuted()) continue;
       for (var i = 0; i < tr.clips.numItems; i++) {
         var it = tr.clips[i]; if (it.disabled) continue;
         var g = Math.pow(10, (it._gain + it._ampDb().reduce(function (a, b) { return a + b; }, 0)) / 20);
-        var s0 = Math.round(it.start.seconds * SR), src = it._source;
-        for (var k = 0; k < src.length && s0 + k < n; k++) {
+        var s0 = Math.round(it.start.seconds * SR) - off, src = it._source;
+        for (var k = Math.max(0, -s0); k < src.length && s0 + k < n; k++) {
           var lvl = it._level.at(it.inPoint.seconds + k / SR); // raw, 1 = +15 dB
           mix[s0 + k] += src[k] * g * lvl / raw(0);
         }

@@ -12,6 +12,8 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
     return r;
   }
   if (!seq) return T.fail("No active sequence.");
+  // Read only: In/Out for "In to Out only", checked before the copy is made.
+  if (params.action === "range") { var rg = T.inOut(seq); return T.ok(rg.set ? "In/Out marked." : "No In or Out marked.", rg); }
   if (!T.isToolkitCopy(seq)) return T.fail("Level Dialogue only works on a TOOLKIT COPY.");
 
   function volume(it) {
@@ -143,17 +145,23 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
       saved.push(seq.audioTracks[j].isMuted() ? 1 : 0);
       seq.audioTracks[j].setMute(keep[j] ? 0 : 1);
     }
-    var oin = seq.getInPoint(), oout = seq.getOutPoint(), err = null;
+    // In/Out saved and put back in ticks (setInPoint takes ticks; the seconds getInPoint gives
+    // put them back near 0 before 12 Dec).
+    var oin = String(seq.getInPointAsTime().ticks), oout = String(seq.getOutPointAsTime().ticks), err = null;
     try {
-      seq.setInPoint("0"); seq.setOutPoint(String(seq.end));
-      seq.exportAsMediaDirect(params.path, params.preset, 1);
+      // params.range {a, b}: only In to Out is rendered (the wav starts at a).
+      if (params.range) { seq.setInPoint(String(T.ticks(params.range.a))); seq.setOutPoint(String(T.ticks(params.range.b))); }
+      else { seq.setInPoint("0"); seq.setOutPoint(String(seq.end)); }
+      if (params.range && (Math.abs(T.sec(seq.getInPointAsTime().ticks) - params.range.a) > 0.05 || Math.abs(T.sec(seq.getOutPointAsTime().ticks) - params.range.b) > 0.05))
+        err = "Premiere did not take In/Out " + params.range.a + "-" + params.range.b + " s for the render";
+      else seq.exportAsMediaDirect(params.path, params.preset, 1);
     } catch (e) { err = String(e); }
     var restored = true;
     for (j = 0; j < seq.audioTracks.numTracks; j++) {
       seq.audioTracks[j].setMute(saved[j]);
       if ((seq.audioTracks[j].isMuted() ? 1 : 0) !== saved[j]) restored = false;
     }
-    try { seq.setInPoint(String(oin)); seq.setOutPoint(String(oout)); } catch (e2) {}
+    try { seq.setInPoint(oin); seq.setOutPoint(oout); } catch (e2) {}
     if (!restored) return T.fail("Track mutes were not restored; check the mute buttons.");
     if (err || !new File(params.path).exists) return T.fail("Render failed: " + err);
     return T.ok("Rendered.");
@@ -174,6 +182,7 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
       var item = byNode(p.track, p.id), level = item ? volume(item) : null;
       if (!level) { bad.push(p.id + " not found"); continue; }
       var f = Math.pow(10, p.delta / 20), ok = true, want, tm;
+      if (p.range) { if (edge(item, level, p, f)) done++; else bad.push(p.id + " did not read back"); continue; }
       if (level.isTimeVarying()) {
         var have = level.getKeys();
         if (!have || !have.length) level.setTimeVarying(false);
@@ -205,11 +214,57 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
     return bad.length ? T.fail(bad.length + " clip(s) did not take the change.", { bad: bad, boosts: boosts }) : T.ok(done + " clip(s) changed and read back.", { boosts: boosts });
   }
 
+  // In to Out only, a clip crossing In or Out: p.range [a, b] in sequence seconds. Outside it
+  // the Volume stays exactly as it is: keys there are kept, a key on each edge inside the clip
+  // holds the level it has now, and inside the new level (p.keys, seconds into the clip, or the
+  // old level x f) follows after a straight line of up to 0.5 s. -> true when all read back.
+  function edge(item, level, p, f) {
+    var start = item.start.seconds, inp = item.inPoint.seconds, m0 = inp + (p.range[0] - start), m1 = inp + (p.range[1] - start);
+    var atLo = p.range[0] > start + 1e-3, atHi = p.range[1] < item.end.seconds - 0.05, B = Math.min(0.5, (m1 - m0) / 4), i;
+    var tv = level.isTimeVarying() && level.getKeys() && level.getKeys().length > 0;
+    function at(m) { var x = new Time(); x.seconds = m; return x; }
+    function old(m) { return Number(tv ? level.getValueAtTime(at(m)) : level.getValue()); }
+    var nk = [];
+    if (p.keys && p.keys.length) for (i = 0; i < p.keys.length; i++) nk.push([inp + p.keys[i][0], Math.pow(10, (p.keys[i][1] - 15) / 20)]);
+    function nv(m) {
+      if (!nk.length) return Math.min(1, old(m) * f);
+      if (m <= nk[0][0]) return nk[0][1];
+      for (var j = 1; j < nk.length; j++) if (m <= nk[j][0]) {
+        var d0 = toDb(nk[j - 1][1]), d1 = toDb(nk[j][1]);
+        return Math.pow(10, (d0 + (d1 - d0) * (m - nk[j - 1][0]) / (nk[j][0] - nk[j - 1][0]) - 15) / 20);
+      }
+      return nk[nk.length - 1][1];
+    }
+    function same(a, b) { return Math.abs(toDb(a) - toDb(b)) < 0.05; }
+    var pts = [], a2 = m0, b2 = m1;
+    if (atLo) { pts.push([m0, old(m0)]); if (!same(old(m0), nv(m0))) { a2 = m0 + B; pts.push([a2, nv(a2)]); } } else pts.push([m0, nv(m0)]);
+    if (atHi && !same(old(m1), nv(m1))) b2 = m1 - B;
+    var mids = [];
+    if (nk.length) { for (i = 0; i < nk.length; i++) mids.push(nk[i][0]); }
+    else if (tv) { var ok0 = level.getKeys(); for (i = 0; i < ok0.length; i++) mids.push(ok0[i].seconds); }
+    for (i = 0; i < mids.length; i++) if (mids[i] > a2 + 1e-3 && mids[i] < b2 - 1e-3) pts.push([mids[i], nv(mids[i])]);
+    if (atHi) { if (b2 < m1) pts.push([b2, nv(b2)]); pts.push([m1, old(m1)]); } else pts.push([m1, nv(m1)]);
+    // Everything is read from the old curve before any key moves.
+    if (tv) {
+      var ks = level.getKeys();
+      for (i = 0; i < ks.length; i++) if (ks[i].seconds > m0 + 1e-4 && ks[i].seconds < m1 - 1e-4) level.removeKey(ks[i]);
+    } else if (!level.isTimeVarying()) level.setTimeVarying(true);
+    var good = true;
+    for (i = 0; i < pts.length; i++) {
+      var x = at(pts[i][0]);
+      level.addKey(x); level.setValueAtKey(x, pts[i][1], true);
+      if (Math.abs(level.getValueAtKey(x) - pts[i][1]) > 1e-4) good = false;
+    }
+    return good;
+  }
+
   // Our markers only (name starts "Level Dialogue: "). remove: names to clear; add: [{t, kind, note}]
   if (params.action === "markers") {
     var mc = seq.markers, m = mc.getFirstMarker(), old = [], z;
     while (m) {
-      for (z = 0; z < params.remove.length; z++) if (String(m.name) === PREFIX + params.remove[z]) { old.push(m); break; }
+      // params.within [a, b]: In to Out only, our markers outside it stay.
+      var inside = !params.within || (m.start.seconds >= params.within[0] - 1e-3 && m.start.seconds <= params.within[1] + 1e-3);
+      for (z = 0; inside && z < params.remove.length; z++) if (String(m.name) === PREFIX + params.remove[z]) { old.push(m); break; }
       m = mc.getNextMarker(m);
     }
     for (z = 0; z < old.length; z++) mc.deleteMarker(old[z]);

@@ -24,6 +24,15 @@ function make(opts) {
     p.setValueAtKey = function (t, v) { var k = p._find(t); if (!k) throw new Error("no key at " + t.seconds); k.v = Number(v); };
     p.getValueAtKey = function (t) { var k = p._find(t); return k ? k.v : 0; };
     p.getKeys = function () { return p._tv ? p._keys.map(function (k) { return { seconds: k.t }; }) : null; };
+    p.removeKey = function (t) { mut("removeKey " + owner.name); var k = p._find(t); if (!k) throw new Error("no key at " + t.seconds); p._keys.splice(p._keys.indexOf(k), 1); };
+    // Linear between keys in raw value, held before the first and after the last.
+    p.getValueAtTime = function (t) {
+      var ks = p._keys, x = t.seconds;
+      if (!p._tv || !ks.length) return p._value;
+      if (x <= ks[0].t) return ks[0].v;
+      for (var i = 1; i < ks.length; i++) if (x <= ks[i].t) return ks[i - 1].v + (ks[i].v - ks[i - 1].v) * (x - ks[i - 1].t) / (ks[i].t - ks[i - 1].t);
+      return ks[ks.length - 1].v;
+    };
     p.setKeys = function (keys) { p._tv = true; p._keys = keys.map(function (k) { return { t: k[0], v: k[1] }; }); };
     return p;
   }
@@ -40,6 +49,17 @@ function make(opts) {
   }
   function seq(name, layout) {
     var id = String(nextId++), s = { name: name, sequenceID: id, timebase: String(TPS / 25), end: "0" };
+    var endSec = 0;
+    layout.forEach(function (t) { (t.clips || []).forEach(function (c) { if (c.end > endSec) endSec = c.end; }); });
+    s.end = String(Math.round(endSec * TPS));
+    // In/Out: unmarked reads as 0 / 0 (opts.inOut [a, b] marks them on the original).
+    s._in = 0; s._out = 0;
+    s.getInPointAsTime = function () { return time(s._in); };
+    s.getOutPointAsTime = function () { return time(s._out); };
+    s.getInPoint = function () { return String(s._in); };
+    s.getOutPoint = function () { return String(s._out); };
+    s.setInPoint = function (v) { mut("setInPoint " + v); s._in = Number(v) > 1e6 ? Number(v) / TPS : Number(v); };
+    s.setOutPoint = function (v) { mut("setOutPoint " + v); s._out = Number(v) > 1e6 ? Number(v) / TPS : Number(v); };
     s.projectItem = { nodeId: "s" + id, name: name };
     s.videoTracks = list([], "numTracks");
     s.audioTracks = list(layout.map(function (t) {
@@ -48,6 +68,7 @@ function make(opts) {
     }), "numTracks");
     s.clone = function () {
       var c = seq(s.name + " Copy", layout);
+      c._in = s._in; c._out = s._out;
       // The copy plays the same clips: same gains and Volume.
       for (var t = 0; t < s.audioTracks.numTracks; t++) for (var i = 0; i < s.audioTracks[t].clips.numItems; i++) {
         var a = s.audioTracks[t].clips[i], b = c.audioTracks[t].clips[i];
@@ -62,6 +83,7 @@ function make(opts) {
   var seqs = list([], "numSequences");
   (opts.nested || []).forEach(function (n) { var s = seq(n.name, n.layout); seqs.push(s); seqs.numSequences = seqs.length; n.seq = s; });
   var main = seq(opts.name || "Ep", opts.layout);
+  if (opts.inOut) { main._in = opts.inOut[0]; main._out = opts.inOut[1]; }
   seqs.push(main); seqs.numSequences = seqs.length;
   var project = { name: "Fake.prproj", sequences: seqs, activeSequence: main,
     openSequence: function (id) { for (var i = 0; i < seqs.length; i++) if (seqs[i].sequenceID === id) { project.activeSequence = seqs[i]; return true; } return false; },

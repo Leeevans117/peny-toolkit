@@ -1,7 +1,7 @@
 {
   "id": "music-duck",
   "name": "Duck Music",
-  "description": "Ducks the music under dialogue on a safe copy of the active sequence. Every music clip goes to -6 dB (clip gain if Premiere lets a script set it, else the difference goes in Volume); wherever a dialogue clip plays the music dips to -18 dB in total (Commentator / IV tracks too), and on the NAT track only where its waveform holds real speech (not room tone or hiss). Ramps down over 1 s into the speech and up over 1.5 s after it, two keyframes per ramp and none while the level holds; gaps under 3 s stay down. Existing music Volume keyframes on the copy are replaced. Nothing is saved.",
+  "description": "Ducks the music under dialogue on a safe copy of the active sequence. Every music clip goes to -6 dB (clip gain if Premiere lets a script set it, else the difference goes in Volume); wherever a dialogue clip plays the music dips to -18 dB in total (Commentator / IV tracks too), and on the NAT track only where its waveform holds real speech (not room tone or hiss). Ramps down over 1 s into the speech and up over 1.5 s after it, two keyframes per ramp and none while the level holds; gaps under 3 s stay down. Existing music Volume keyframes on the copy are replaced. Nothing is saved. Tick \"Only between In and Out\" to change only the music between the sequence's In and Out points: clips outside are not touched, and a clip crossing In or Out keeps its level outside the range (a key on the edge holds it).",
   "order": 7.3,
   "icon": "icon.svg",
   "tint": [
@@ -21,6 +21,12 @@
       "id": "dialogueTracks",
       "label": "Dialogue tracks (the one named NAT is read for speech)",
       "placeholder": "A5-A17"
+    },
+    {
+      "id": "inOut",
+      "type": "checkbox",
+      "label": "Only between In and Out",
+      "default": false
     }
   ],
   "actions": [
@@ -28,7 +34,7 @@
       "id": "run",
       "label": "Duck music under dialogue",
       "style": "primary",
-      "confirm": "Duck the music under dialogue on a safe copy of this sequence? Music clips on the music tracks are set to -6 dB and get new Volume keyframes (any they had on the copy are replaced): down to -18 dB under all dialogue (Commentator / IV tracks too), and under the NAT track only where it holds speech. Only the TOOLKIT COPY changes; nothing is saved."
+      "confirm": "Duck the music under dialogue on a safe copy of this sequence? Music clips on the music tracks are set to -6 dB and get new Volume keyframes (any they had on the copy are replaced): down to -18 dB under all dialogue (Commentator / IV tracks too), and under the NAT track only where it holds speech. With \"Only between In and Out\" ticked, nothing outside In to Out changes. Only the TOOLKIT COPY changes; nothing is saved."
     }
   ]
 }

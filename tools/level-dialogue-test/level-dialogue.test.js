@@ -123,6 +123,59 @@ test("speech levelled to -20 LUFS with few keys; boost past +15 dB with Amplify;
   } finally { process.env.HOME = REAL_HOME; }
 });
 
+// In to Out only (Lee, 12 Dec): In 12 s, Out 34 s on a sequence that already is a TOOLKIT COPY.
+test("In to Out only: clips outside untouched, clips crossing In/Out changed only inside, our markers outside kept, In/Out put back", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue io "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    var tracks = [];
+    for (var t = 0; t < 4; t++) tracks.push({ name: "Audio " + (t + 1), clips: [] });
+    tracks.push({ name: "Laura", clips: [{ name: "laura.wav", start: 1, source: decode(LAURA) }] });                   // A5: 1-3 s, before In
+    tracks.push({ name: "Chris", clips: [{ name: "chris.wav", start: 5, source: decode(CHRIS_LONG) }] });              // A6: 5-21.8 s, crosses In
+    tracks.push({ name: "Tony", clips: [{ name: "tony.wav", start: 22, source: scale(decode(TONY_A), 9) }] });        // A7: 22-29.5 s, inside
+    tracks.push({ name: "Tony B", clips: [{ name: "tonyb.wav", start: 30, source: decode(TONY_B), volume: -4 }] });  // A8: 30-37.9 s, crosses Out
+    tracks.push({ name: "Hiss", clips: [{ name: "hiss.wav", start: 40, source: hiss(4, -40) }] });                    // A9: after Out
+    var h = F.load({ name: "Ep 1 TOOLKIT COPY", layout: tracks, inOut: [12, 34] });
+    var seq = h.P.main;
+    var old = seq.markers.createMarker(41); old.name = "Level Dialogue: check"; old.comments = "from an earlier run";
+    h.P.mutations.length = 0;
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r = await mod.actions.run({ tracks: "A5-A9", inOut: true });
+    assert.equal(r.ok, true, r.error);
+    console.log("In to Out: " + r.summary);
+    assert.equal(h.P.project.activeSequence, seq, "no second copy");
+    assert.deepEqual(r.details.range, { a: 12, b: 34 });
+    // Outside: Laura and the hiss untouched, the old marker kept.
+    assert.ok(!h.P.mutations.some(function (m) { return /^(laura|hiss)\.wav/.test(m); }), h.P.mutations.join(", "));
+    assert.ok(seq._markers.indexOf(old) >= 0);
+    // Chris crosses In: up to 7 s into the clip (12 s) exactly 0 dB as before; changed inside.
+    var ch = clipOn(seq, 5)._level, rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    for (var x = 0; x <= 7; x += 0.5) assert.equal(db(ch.getValueAtTime({ seconds: x })), 0, "Chris at " + x);
+    var lc = rep.levelled.filter(function (c) { return c.track === 5; })[0];
+    assert.ok(lc && lc.edge && Math.abs(lc.a - 12) < 1e-6, JSON.stringify(lc));
+    assert.ok(ch._tv && ch._keys.some(function (k) { return k.t > 7.6 && Math.abs(db(k.v)) > 0.5; }), JSON.stringify(ch._keys));
+    // Tony B crosses Out: from 4 s into the clip (34 s) on exactly -4 dB as before.
+    var tb = clipOn(seq, 7)._level;
+    for (var y = 4; y <= 7.8; y += 0.4) assert.equal(db(tb.getValueAtTime({ seconds: y })), -4, "Tony B at " + y);
+    // No Amplify on clips crossing an edge (it would change them outside the range).
+    assert.deepEqual(clipOn(seq, 5)._ampDb(), []); assert.deepEqual(clipOn(seq, 7)._ampDb(), []);
+    // Inside: Tony levelled as a whole clip.
+    assert.ok(rep.levelled.some(function (c) { return c.track === 6 && !c.edge; }));
+    // Renders were In to Out only, and Lee's In/Out are back.
+    assert.equal(Number(seq._in) / F.TPS, 12); assert.equal(Number(seq._out) / F.TPS, 34);
+    assert.ok(h.P.mutations.indexOf("setInPoint " + Math.round(12 * F.TPS)) >= 0);
+    // No In/Out marked: stops before anything changes.
+    var h2 = F.load({ name: "Ep 1", layout: tracks });
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod2 = require(path.join(SKILL, "panel.js"))({ evalSkill: h2.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r2 = await mod2.actions.run({ tracks: "A5-A9", inOut: true });
+    assert.equal(r2.ok, false); assert.match(r2.error, /no In or Out point is marked/);
+    assert.deepEqual(h2.P.mutations, []);
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
 test("premiere.jsx stays ExtendScript-safe (ES3)", function () {
   var src = fs.readFileSync(path.join(SKILL, "premiere.jsx"), "utf-8")
     .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "").replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, "\"\"");

@@ -218,7 +218,9 @@ def plan(wav, clips, ffmpeg='ffmpeg'):
         if abs(want)<CLIP_DEADBAND: want=0.0    # within 1 dB: the clip stays where it is
         up=max([s[2] for s in segs]+[0.0])
         maxv=c.get('maxv',0.0)
-        dv,boost,short=split(maxv,c.get('boost') or 0.0,want,MAXV-up)
+        if c.get('noBoost'):                # In to Out only, clip crossing an edge: Amplify is the whole clip, so Volume only
+            dv=round(min(want,MAXV-up-maxv),2); boost=None; short=round(max(0.0,want-dv),1)
+        else: dv,boost,short=split(maxv,c.get('boost') or 0.0,want,MAXV-up)
         base=maxv+dv
         keys=keys_for(segs,b-a,base)
         r.update(action='set',loudness=round(Ls,1),peak=round(float(ms['peak'].max()),1),want=round(want,2),

@@ -53,8 +53,19 @@ function correction(c, want) {
   return out;
 }
 
+// In to Out only (Lee, 12 Dec 2026): range {a, b} in sequence seconds, or null for the whole sequence.
+function inRange(c, range) { return !range || (c.b > range.a + 1e-3 && c.a < range.b - 1e-3); }
+// A clip crossing In or Out is measured and changed only inside the range (c.edge keeps its real
+// edges); Amplify is the whole clip, so it gets Volume only (noBoost).
+function limit(c, range) {
+  if (!range) return c;
+  var a = Math.max(c.a, range.a), b = Math.min(c.b, range.b);
+  if (a > c.a + 1e-3 || b < c.b - 1e-3) { c.edge = { a: c.a, b: c.b }; c.a = a; c.b = b; c.noBoost = true; }
+  return c;
+}
+
 module.exports = function (api) {
-  var busy = null;
+  var busy = null, range = null, say = api.status;
   function jsx(p) { return api.evalSkill(p).then(function (r) { if (!r.ok) throw new Error("[" + p.action + "] " + r.error); return r.details; }); }
   function tools() {
     var ff = FFMPEG.filter(fs.existsSync)[0];
@@ -76,18 +87,25 @@ module.exports = function (api) {
         if (code !== 0) return no(new Error("analyse.py: " + err.slice(-400)));
         try { ok(JSON.parse(out)); } catch (e) { no(e); }
       });
-      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, clips: clips, ffmpeg: t.ff }));
-    });
+      // The render of In to Out starts at In: clip times move by In and back.
+      var off = range ? range.a : 0;
+      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, clips: clips.map(function (c) {
+        var x = {}; for (var k in c) if (c.hasOwnProperty(k)) x[k] = c[k];
+        x.a = c.a - off; x.b = c.b - off; return x;
+      }) }));
+    }).then(function (out) { var off = range ? range.a : 0; out.forEach(function (c) { c.a += off; c.b += off; }); return out; });
   }
   function render(dir, name, tracks) {
     var wav = path.join(dir, name + ".wav");
-    api.status("Level Dialogue: rendering (" + name + ")…");
-    return jsx({ action: "render", tracks: tracks, path: wav, preset: path.join(api.skillDir, "..", "sound-pass", "wav-float.epr") })
+    say("Level Dialogue: rendering (" + name + ")…");
+    return jsx({ action: "render", tracks: tracks, path: wav, range: range, preset: path.join(api.skillDir, "..", "sound-pass", "wav-float.epr") })
       .then(function () { return wav; });
   }
   function changes(plan) {
     return plan.filter(function (c) { return c.action === "set"; }).map(function (c) {
       var ch = { track: c.track, id: c.id, delta: c.delta, keys: c.keys };
+      // Crossing In or Out: keys are relative to the part inside; the jsx wants them from the clip's start.
+      if (c.edge) { ch.range = [c.a, c.b]; ch.keys = (c.keys || []).map(function (k) { return [Math.round((k[0] + c.a - c.edge.a) * 1000) / 1000, k[1]]; }); return ch; }
       if (c.boost !== null && c.boost !== undefined && (c.ampIndex >= 0 || c.boost > 0)) ch.boost = { db: c.boost, index: c.ampIndex };
       return ch;
     });
@@ -127,7 +145,8 @@ module.exports = function (api) {
     }).then(function (got) {
       // Speech loudness off by more than 1 dB in the render (boost, pan, overlaps): the whole
       // clip moves once. Peaks never move a clip.
-      var fix = got.filter(function (c) { return c.loudness !== null && Math.abs(fixBy(c)) > 1; }).map(function (c) {
+      // A clip crossing In or Out is not corrected as a whole (that would move it outside the range).
+      var fix = got.filter(function (c) { return c.loudness !== null && Math.abs(fixBy(c)) > 1 && !c.edge; }).map(function (c) {
         var s = byId[c.track + ":" + c.id] || c;
         return correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta, boost: s.boost, ampIndex: s.ampIndex }, fixBy(c));
       });
@@ -150,12 +169,14 @@ module.exports = function (api) {
   }
   function finish(dir, report, summary) {
     fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report, null, 1));
-    api.status(summary);
-    return { ok: true, summary: summary, details: { workFolder: dir, outside: report.outside.map(function (c) { return "A" + (c.track + 1) + " " + tc(c.a) + " speech " + c.loudness.toFixed(1) + " LUFS"; }) } };
+    say(summary);
+    return { ok: true, summary: summary, details: { workFolder: dir, range: range, levelled: report.levelled ? report.levelled.length : undefined, outside: report.outside.map(function (c) { return "A" + (c.track + 1) + " " + tc(c.a) + " speech " + c.loudness.toFixed(1) + " LUFS"; }) } };
   }
 
   function run(params) {
-    var t = tools(), dir = workDir(), main = parseTracks(params.tracks, "A5-A16"), mixed = parseTracks(params.check, "A18, A19");
+    var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = parseTracks(params.check, "A18, A19"), dir;
+    say = typeof params.onStatus === "function" ? params.onStatus : api.status;
+    range = null;
     var voice, spoken = [], checks = [], ignored = 0, report = { levelled: [], boosted: [], needGain: [], outside: [], clipping: [], noSpeech: [] };
     function take(r) {
       report.levelled = report.levelled.concat(r.plan.filter(function (c) { return c.action === "set"; }));
@@ -168,13 +189,27 @@ module.exports = function (api) {
       // No speech found in the clip: left as it was, marked for a listen.
       r.plan.filter(function (c) { return c.action === "nospeech"; }).forEach(function (c) { report.noSpeech.push(c); checks.push(c); });
     }
-    return jsx({ action: "copy" }).then(function () { return jsx({ action: "scan", tracks: main }); }).then(function (s) {
+    // In to Out only: the range Lee marked, read before the copy is made (or passed in by the
+    // combined button); none marked stops before anything changes.
+    var first = params.inOut && !params.range ? jsx({ action: "range" }) : Promise.resolve(null);
+    return first.then(function (rg) {
+      if (params.inOut) {
+        rg = params.range || rg;
+        if (!rg || !rg.set) throw new Error("In to Out only is ticked but no In or Out point is marked on this sequence. Mark them (I and O) or untick the box; nothing was changed.");
+        range = { a: rg.a, b: rg.b };
+      }
+      dir = workDir();
+      report.range = range;
+      return jsx({ action: "copy" });
+    }).then(function () { return jsx({ action: "scan", tracks: main }); }).then(function (s) {
       remember(s);
-      voice = s.clips; report.muted = s.muted; report.noGain = s.noGain;
+      voice = s.clips.filter(function (c) { return inRange(c, range); }).map(function (c) { return limit(c, range); });
+      report.muted = s.muted; report.noGain = s.noGain;
       voice.forEach(function (c) { c.ride = !c.keyed; });
       return mixed.reduce(function (chain, tr) {
         return chain.then(function () { return jsx({ action: "scan", tracks: [tr] }); }).then(function (m) {
           remember(m);
+          m.clips = m.clips.filter(function (c) { return inRange(c, range); }).map(function (c) { return limit(c, range); });
           if (!m.clips.length) return;
           return render(dir, "speech-A" + (tr + 1), [tr]).then(function (wav) {
             return analyse(t, "speech", wav, m.clips).then(function (res) {
@@ -196,10 +231,11 @@ module.exports = function (api) {
       var add = report.needGain.map(function (c) {
         return { t: c.a, kind: "needs gain", note: note(c, "boosted +" + BOOST_MAX + " dB and still too quiet; raise Audio Gain by about " + Math.ceil(c.short_by + 3) + " dB") };
       }).concat(checks.map(function (c) { return { t: c.a, kind: "check", note: note(c, c.action === "nospeech" ? "no clear speech found; left as it was" : "might be speech; not levelled") }; }));
-      return jsx({ action: "markers", remove: ["needs gain", "check"], add: add });
+      return jsx({ action: "markers", remove: ["needs gain", "check"], add: add, within: range ? [range.a, range.b] : null });
     }).then(function () {
       report.checks = checks; report.ignored = ignored;
-      return finish(dir, report, report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Amplify), " + report.needGain.length + " need gain, " + checks.length +
+      var edges = report.levelled.filter(function (c) { return c.edge; }).length;
+      return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Amplify), " + report.needGain.length + " need gain, " + checks.length +
         " to check (" + report.noSpeech.length + " with no clear speech, left as they were), " + ignored + " with no speech ignored, " + report.outside.length +
         " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ". Nothing saved.");
     });
@@ -208,6 +244,7 @@ module.exports = function (api) {
   // Second button: marked clips whose Audio Gain has gone up since they were marked.
   function marked() {
     var t = tools(), dir = workDir(), todo = [], waiting = [], markers;
+    range = null; say = api.status;
     return jsx({ action: "marked" }).then(function (m) {
       markers = m.markers;
       var tracks = [];
@@ -238,7 +275,7 @@ module.exports = function (api) {
     return function (params) {
       busy = name;
       return new Promise(function (ok) { ok(fn(params || {})); }).catch(function (e) {
-        api.status("Level Dialogue stopped: " + e.message);
+        say("Level Dialogue stopped: " + e.message);
         return { ok: false, error: "Level Dialogue stopped: " + e.message };
       }).then(function (r) { busy = null; return r; });
     };
