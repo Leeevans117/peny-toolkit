@@ -1,0 +1,205 @@
+/* Duck music under dialogue: from dialogue regions to music Volume keyframes (pure, no I/O;
+ * used by panel.js and by tools/music-duck-test).
+ *
+ * plan({ regions: [{a, b, level}], music: [{key, start, end, gainDb}], ... }) works in
+ * sequence seconds and total music level (clip gain + Volume, dB):
+ * 1. Step function: every moment covered by a region sits at the deepest covering level
+ *    (-18 speakers, -11 commentator/IV), else UP (-6). Neighbouring regions merge.
+ * 2. Gaps under GAP_FILL s between two ducked stretches stay down (at the shallower of the two).
+ * 3. Ramps: each ducked stretch [a, b] at level L wants the music at UP until a - DOWN_RAMP,
+ *    a straight line down to L at a, L until b + UP_DELAY, then a straight line back up to UP
+ *    over UP_RAMP. The music follows the lowest of these at every moment, so the deeper duck
+ *    always wins and overlapping ramps never fight.
+ * 4. That curve is sampled every STEP s and reduced to its corners (it is made of straight
+ *    lines, so the corners reproduce it to within TOL dB). With ease, each ramp gets EASE_KEYS
+ *    extra keys on an S-curve so it does not depend on how Premiere interpolates.
+ * 5. Each music clip: Volume dB = curve - its clip gain, keys at every corner inside the clip
+ *    plus its first and last frame; a clip whose value never changes gets one static value. */
+var UP = -6, FULL = -18, LIGHT = -11;
+var GAP_FILL = 3, DOWN_RAMP = 1.0, UP_RAMP = 1.5, UP_DELAY = 0.1;
+var STEP = 0.01, TOL = 0.05, EASE_KEYS = 4;
+var VOL_MAX = 15, VOL_MIN = -96;
+
+function r3(x) { return Math.round(x * 1000) / 1000; }
+function r2(x) { return Math.round(x * 100) / 100; }
+
+// [{a, b, level}] -> sorted, non-overlapping ducked stretches [{a, b, level}] (deepest wins).
+function steps(regions, up) {
+  var pts = [], i;
+  regions.forEach(function (r) { if (r.b > r.a && r.level < up) { pts.push(r.a, r.b); } });
+  pts.sort(function (x, y) { return x - y; });
+  var uniq = [];
+  for (i = 0; i < pts.length; i++) if (!uniq.length || pts[i] - uniq[uniq.length - 1] > 1e-6) uniq.push(pts[i]);
+  // Sweep: regions sorted by start; active set small.
+  var rs = regions.filter(function (r) { return r.b > r.a && r.level < up; }).sort(function (x, y) { return x.a - y.a; });
+  var out = [], k = 0, active = [];
+  for (i = 0; i + 1 < uniq.length; i++) {
+    var a = uniq[i], b = uniq[i + 1], m = (a + b) / 2;
+    while (k < rs.length && rs[k].a <= m) active.push(rs[k++]);
+    active = active.filter(function (r) { return r.b > m; });
+    if (!active.length) continue;
+    var lv = up;
+    active.forEach(function (r) { if (r.level < lv) lv = r.level; });
+    var last = out[out.length - 1];
+    if (last && Math.abs(last.b - a) < 1e-6 && last.level === lv) last.b = b;
+    else out.push({ a: a, b: b, level: lv });
+  }
+  return out;
+}
+
+// Gaps shorter than gap between two stretches are filled at the shallower neighbour's level.
+function fillGaps(st, gap) {
+  var out = [];
+  st.forEach(function (s) {
+    var last = out[out.length - 1];
+    if (last && s.a - last.b > 1e-6 && s.a - last.b < gap) {
+      var lv = Math.max(last.level, s.level);
+      if (last.level === lv) last.b = s.a; else out.push({ a: last.b, b: s.a, level: lv });
+      last = out[out.length - 1];
+    }
+    if (last && Math.abs(s.a - last.b) < 1e-6 && last.level === s.level) last.b = s.b;
+    else out.push({ a: s.a, b: s.b, level: s.level });
+  });
+  return out;
+}
+
+// The curve (lowest of every stretch's wish), sampled every STEP from 0 to end.
+function envelope(st, end, o) {
+  var n = Math.ceil(end / STEP) + 2, env = new Float64Array(n), i;
+  for (i = 0; i < n; i++) env[i] = o.up;
+  st.forEach(function (s) {
+    var t0 = s.a - o.down, t3 = s.b + o.delay + o.upRamp;
+    var i0 = Math.max(0, Math.floor(t0 / STEP)), i1 = Math.min(n - 1, Math.ceil(t3 / STEP));
+    for (i = i0; i <= i1; i++) {
+      var t = i * STEP, v;
+      if (t < s.a) v = o.up + (s.level - o.up) * Math.max(0, Math.min(1, (t - t0) / o.down));
+      else if (t <= s.b + o.delay) v = s.level;
+      else v = s.level + (o.up - s.level) * Math.max(0, Math.min(1, (t - s.b - o.delay) / o.upRamp));
+      if (v < env[i]) env[i] = v;
+    }
+  });
+  return env;
+}
+
+// Corners of a sampled piecewise-straight curve: [[t, dB]], first and last sample included.
+function corners(env, tol) {
+  var out = [[0, env[0]]], n = env.length, i = 0;
+  while (i < n - 1) {
+    // Extend a straight line from i as far as every sample stays within tol.
+    var j = i + 1, best = j;
+    while (j < n) {
+      var ok = true, slope = (env[j] - env[i]) / (j - i);
+      for (var k = i + 1; k < j; k++) if (Math.abs(env[i] + slope * (k - i) - env[k]) > tol) { ok = false; break; }
+      if (!ok) break;
+      best = j;
+      // Flat runs are long: jump ahead while the value does not change.
+      if (slope === 0) { while (j + 1 < n && env[j + 1] === env[i]) j++; best = j; }
+      j++;
+    }
+    out.push([best * STEP, env[best]]);
+    i = best;
+  }
+  return out.map(function (p) { return [r3(p[0]), r2(p[1])]; });
+}
+
+// Adds S-curve (smoothstep) keys inside every sloped segment.
+function ease(keys, nExtra) {
+  var out = [keys[0]];
+  for (var i = 1; i < keys.length; i++) {
+    var p = keys[i - 1], q = keys[i];
+    if (Math.abs(q[1] - p[1]) > 0.01) {
+      for (var k = 1; k <= nExtra; k++) {
+        var f = k / (nExtra + 1), s = f * f * (3 - 2 * f);
+        out.push([r3(p[0] + (q[0] - p[0]) * f), r2(p[1] + (q[1] - p[1]) * s)]);
+      }
+    }
+    out.push(q);
+  }
+  return out;
+}
+
+function valueAt(keys, t) {
+  if (t <= keys[0][0]) return keys[0][1];
+  for (var i = 1; i < keys.length; i++) if (t <= keys[i][0]) {
+    var p = keys[i - 1], q = keys[i];
+    return q[0] === p[0] ? q[1] : p[1] + (q[1] - p[1]) * (t - p[0]) / (q[0] - p[0]);
+  }
+  return keys[keys.length - 1][1];
+}
+
+function plan(opts) {
+  var o = { up: UP, gap: GAP_FILL, down: DOWN_RAMP, upRamp: UP_RAMP, delay: UP_DELAY, ease: false, frame: 0.04 };
+  for (var k in opts) if (opts.hasOwnProperty(k) && opts[k] !== undefined && k !== "regions" && k !== "music") o[k] = opts[k];
+  var music = opts.music || [], end = 0;
+  music.forEach(function (m) { if (m.end > end) end = m.end; });
+  (opts.regions || []).forEach(function (r) { if (r.b > end) end = r.b; });
+  var st = fillGaps(steps(opts.regions || [], o.up), o.gap);
+  var env = envelope(st, end + o.upRamp + o.delay + 1, o);
+  var keys = corners(env, TOL);
+  if (o.ease) keys = ease(keys, EASE_KEYS);
+  var clips = music.map(function (m) {
+    var g = typeof m.gainDb === "number" ? m.gainDb : 0, last = Math.max(m.start, m.end - o.frame);
+    var pts = [[r3(m.start), valueAt(keys, m.start)]];
+    keys.forEach(function (p) { if (p[0] > m.start + 1e-3 && p[0] < last - 1e-3) pts.push(p); });
+    pts.push([r3(last), valueAt(keys, last)]);
+    var clamped = 0;
+    var vk = pts.map(function (p) {
+      var v = p[1] - g;
+      if (v > VOL_MAX) { v = VOL_MAX; clamped++; }
+      if (v < VOL_MIN) v = VOL_MIN;
+      return { t: p[0], db: r2(v), total: p[1] };
+    });
+    var lo = Infinity, hi = -Infinity;
+    vk.forEach(function (p) { if (p.db < lo) lo = p.db; if (p.db > hi) hi = p.db; });
+    var flat = hi - lo < 0.01;
+    return { key: m.key, start: m.start, end: m.end, gainDb: g, gainKnown: typeof m.gainDb === "number",
+      static: flat ? vk[0].db : null, keys: flat ? [] : vk, ducked: !flat || vk[0].total < o.up - 0.01, clamped: clamped };
+  });
+  return { stretches: st, curve: keys, clips: clips, settings: o };
+}
+
+// "A1-A4", "A1, A2 A3", "1-4" -> {0: true, ..., 3: true}; null when nothing usable.
+function trackSet(text) {
+  var s = String(text || "").toUpperCase().replace(/\bTO\b/g, "-").replace(/\s*-\s*/g, "-"), out = {}, any = false;
+  s.split(/[\s,;]+/).forEach(function (part) {
+    var m = /^A?(\d+)(?:-A?(\d+))?$/.exec(part);
+    if (!m) return;
+    var a = parseInt(m[1], 10), b = m[2] ? parseInt(m[2], 10) : a;
+    if (b < a) { var x = a; a = b; b = x; }
+    for (var i = a; i <= b && i - a < 200; i++) if (i > 0) { out[i - 1] = true; any = true; }
+  });
+  return any ? out : null;
+}
+// Commentator / interview tracks get the lighter duck: name contains "Commentator" or the
+// word "IV" (capitals, on its own: "Orbea IV", "IV Tony"; not "Ivan" or "DIVE").
+function isLight(name) { return /commentator/i.test(name) || /(^|[^A-Za-z])IV([^A-Za-z]|$)/.test(name); }
+function isNat(name) { return /NAT/.test(String(name || "")); }
+
+// scan.tracks [{index, name, muted}] -> each track's role: music / dialogue / nat / null.
+function roles(tracks, musicText, dialogueText) {
+  var mu = trackSet(musicText || "A1-A4") || {}, di = trackSet(dialogueText || "A5-A17") || {};
+  return tracks.map(function (t) {
+    var r = { index: t.index, label: "A" + (t.index + 1), name: String(t.name || ""), muted: !!t.muted, role: null, light: false };
+    if (mu[t.index]) r.role = "music";
+    else if (di[t.index]) { r.role = isNat(r.name) ? "nat" : "dialogue"; r.light = r.role === "dialogue" && isLight(r.name); }
+    return r;
+  });
+}
+
+// Regions from the scan: every enabled clip on an unmuted dialogue track (its whole length),
+// plus the NAT speech regions detect.py found ({clipKey: [[a, b], ...]}).
+function regionsFrom(scan, rl, natRegions, levels) {
+  levels = levels || { full: FULL, light: LIGHT };
+  var byIndex = {}, out = [];
+  rl.forEach(function (r) { byIndex[r.index] = r; });
+  scan.clips.forEach(function (c) {
+    var r = byIndex[c.track];
+    if (!r || r.muted || c.disabled) return;
+    if (r.role === "dialogue") out.push({ a: c.start, b: c.end, level: r.light ? levels.light : levels.full, why: r.label + " " + c.name });
+    else if (r.role === "nat") (natRegions[c.key] || []).forEach(function (g) { out.push({ a: g[0], b: g[1], level: levels.full, why: r.label + " NAT speech " + c.name }); });
+  });
+  return out;
+}
+
+module.exports = { plan: plan, trackSet: trackSet, isLight: isLight, isNat: isNat, roles: roles, regionsFrom: regionsFrom, steps: steps, fillGaps: fillGaps, envelope: envelope, corners: corners, valueAt: valueAt,
+  UP: UP, FULL: FULL, LIGHT: LIGHT, GAP_FILL: GAP_FILL, DOWN_RAMP: DOWN_RAMP, UP_RAMP: UP_RAMP, UP_DELAY: UP_DELAY };
