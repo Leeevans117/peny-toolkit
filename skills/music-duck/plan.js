@@ -22,6 +22,11 @@
 // other values (skill.json settings).
 var UP = -6, DIP = -14, FULL = UP + DIP;
 var GAP_FILL = 3, DOWN_RAMP = 0.6, UP_RAMP = 0.6, UP_DELAY = 0.1;
+// Lee, 12 Dec 2026 (21:13): a gap shorter than GAP_FILL s is not held flat: the music rises
+// GAP_BUMP dB above the dip (-14 -> -7 Volume), holds, and dips again for the next line, with
+// the same fades. A gap too short for both fades and the lead (UP_DELAY + fade up + fade
+// down) stays down. GAP_BUMP 0: every short gap stays down, as before.
+var GAP_BUMP = 7;
 var STEP = 0.01, TOL = 0.05, SAME = 0.05;
 var VOL_MAX = 15, VOL_MIN = -96;
 
@@ -53,12 +58,20 @@ function steps(regions, up) {
   return out;
 }
 
-// Gaps shorter than gap between two stretches are filled at the shallower neighbour's level.
-function fillGaps(st, gap) {
+// Gaps shorter than gap between two stretches are filled at the shallower neighbour's level,
+// except those at least bumpMin s long when bumps is an array: those stay open and are listed
+// in bumps as {a, b, from, to} (the stretches either side keep their own levels).
+function fillGaps(st, gap, bumps, bumpMin) {
   var out = [];
   st.forEach(function (s) {
     var last = out[out.length - 1];
-    if (last && s.a - last.b > 1e-6 && s.a - last.b < gap) {
+    var g = last ? s.a - last.b : 0;
+    if (last && bumps && g > 1e-6 && g < gap && g >= bumpMin - 1e-6) {
+      bumps.push({ a: last.b, b: s.a, from: last.level, to: s.level });
+      out.push({ a: s.a, b: s.b, level: s.level });
+      return;
+    }
+    if (last && g > 1e-6 && g < gap) {
       var lv = Math.max(last.level, s.level);
       if (last.level === lv) last.b = s.a; else out.push({ a: last.b, b: s.a, level: lv });
       last = out[out.length - 1];
@@ -81,6 +94,22 @@ function envelope(st, end, o) {
       if (t < s.a) v = o.up + (s.level - o.up) * Math.max(0, Math.min(1, (t - t0) / o.down));
       else if (t <= s.b + o.delay) v = s.level;
       else v = s.level + (o.up - s.level) * Math.max(0, Math.min(1, (t - s.b - o.delay) / o.upRamp));
+      if (v < env[i]) env[i] = v;
+    }
+  });
+  // Short-gap bumps: from the line before, wait the lead, fade up to (shallower side + bump)
+  // over the fade up, hold, fade down to the next line's level so it is there at its start.
+  // Lower than either neighbour's own full-rise ramps, so the lowest wins here as elsewhere.
+  (o.bumps || []).forEach(function (g) {
+    var top = Math.min(o.up, Math.max(g.from, g.to) + o.bump);
+    var u0 = g.a + o.delay, u1 = u0 + o.upRamp, d0 = g.b - o.down;
+    var i0 = Math.max(0, Math.floor(g.a / STEP)), i1 = Math.min(n - 1, Math.ceil(g.b / STEP));
+    for (i = i0; i <= i1; i++) {
+      var t = i * STEP, v;
+      if (t <= u0) v = g.from;
+      else if (t < u1) v = g.from + (top - g.from) * (t - u0) / o.upRamp;
+      else if (t < d0) v = top;
+      else v = top + (g.to - top) * Math.min(1, (t - d0) / o.down);
       if (v < env[i]) env[i] = v;
     }
   });
@@ -133,12 +162,14 @@ function valueAt(keys, t) {
 }
 
 function plan(opts) {
-  var o = { up: UP, gap: GAP_FILL, down: DOWN_RAMP, upRamp: UP_RAMP, delay: UP_DELAY, frame: 0.04 };
+  var o = { up: UP, gap: GAP_FILL, bump: GAP_BUMP, down: DOWN_RAMP, upRamp: UP_RAMP, delay: UP_DELAY, frame: 0.04 };
   for (var k in opts) if (opts.hasOwnProperty(k) && opts[k] !== undefined && k !== "regions" && k !== "music") o[k] = opts[k];
   var music = opts.music || [], end = 0;
   music.forEach(function (m) { if (m.end > end) end = m.end; });
   (opts.regions || []).forEach(function (r) { if (r.b > end) end = r.b; });
-  var st = fillGaps(steps(opts.regions || [], o.up), o.gap);
+  var bumps = o.bump > 0 ? [] : null;
+  var st = fillGaps(steps(opts.regions || [], o.up), o.gap, bumps, o.delay + o.upRamp + o.down);
+  o.bumps = bumps || [];
   var env = envelope(st, end + o.upRamp + o.delay + 1, o);
   var keys = thin(corners(env, TOL));
   var clips = music.map(function (m) {
@@ -164,7 +195,8 @@ function plan(opts) {
     return { key: m.key, start: m.start, end: m.end, gainDb: g, gainKnown: typeof m.gainDb === "number",
       static: flat ? vk[0].db : null, keys: flat ? [] : vk, ducked: !flat || vk[0].total < o.up - 0.01, clamped: clamped };
   });
-  return { stretches: st, curve: keys, clips: clips, settings: o };
+  var settings = {}; for (var s in o) if (o.hasOwnProperty(s) && s !== "bumps") settings[s] = o[s];
+  return { stretches: st, bumps: o.bumps.map(function (g) { return { a: r3(g.a), b: r3(g.b) }; }), curve: keys, clips: clips, settings: settings };
 }
 
 // In to Out only (Lee, 12 Dec 2026). The range [a, b] in sequence seconds; clips are kept or
@@ -246,4 +278,4 @@ function regionsFrom(scan, rl, natRegions, levels) {
 }
 
 module.exports = { plan: plan, overlaps: overlaps, crosses: crosses, edgeKeys: edgeKeys, BLEND: BLEND, trackSet: trackSet, isNat: isNat, roles: roles, regionsFrom: regionsFrom, steps: steps, fillGaps: fillGaps, envelope: envelope, corners: corners, thin: thin, valueAt: valueAt,
-  UP: UP, DIP: DIP, FULL: FULL, GAP_FILL: GAP_FILL, DOWN_RAMP: DOWN_RAMP, UP_RAMP: UP_RAMP, UP_DELAY: UP_DELAY };
+  UP: UP, DIP: DIP, FULL: FULL, GAP_FILL: GAP_FILL, GAP_BUMP: GAP_BUMP, DOWN_RAMP: DOWN_RAMP, UP_RAMP: UP_RAMP, UP_DELAY: UP_DELAY };

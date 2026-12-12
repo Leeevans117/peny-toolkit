@@ -203,8 +203,8 @@ test("Only the tracks I list: mixed tracks not rendered or changed when on; chec
     assert.ok(!on.h.P.mutations.some(function (m) { return /^mixed\.wav/.test(m); }), on.h.P.mutations.join(", "));
     assert.ok(on.h.P.mutations.some(function (m) { return /^tony\.wav/.test(m); }), "the listed track was levelled");
     assert.match(on.r.summary, /only A5 done, all other tracks ignored/);
-    // Default target since 12 Dec: -14 LUFS (Lee's own Ep 2 mix), Tony's line within 1.5 dB of it.
-    assert.match(on.r.summary, / 0 more than 1\.5 dB off -14 LUFS speech/);
+    // Default target since 12 Dec: -16 LUFS, Tony's line within 1.5 dB of it.
+    assert.match(on.r.summary, / 0 more than 1\.5 dB off -16 LUFS speech/);
     var off = await go(false);
     assert.equal(off.r.ok, true, off.r.error);
     assert.ok(off.renders.indexOf("5") >= 0, off.renders.join(" | "));

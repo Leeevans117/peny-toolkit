@@ -16,10 +16,11 @@ function parseTracks(text, fallback) {
 }
 function tc(s) { var m = Math.floor(s / 60); return m + ":" + (s % 60 < 10 ? "0" : "") + (s % 60).toFixed(1); }
 function note(c, extra) { return "A" + (c.track + 1) + " | " + c.a.toFixed(3) + " | gain " + c.gain + " | " + extra; }
-// TARGET: speech loudness each clip is brought to. Lee's own Ep 2 mix (Mix3, 12 Dec) measured
-// -13.8 LUFS median speech (p10 -16.0, p90 -11.1) with this measure; -20 left his dialogue about
-// 6 dB down. The "Target loudness" box sets it per run; analyse.py gets the same value.
-var DEFAULT_TARGET = -14, TARGET = DEFAULT_TARGET, BOOST_MAX = 24, OFF = 1.5; // OFF: dB from TARGET that counts as off
+// TARGET: speech loudness each clip is brought to. Lee, 12 Dec: -20 left the dialogue "around
+// 4 dB off". Same measure on his own mixes: Ep 2 Mix3 -13.8 LUFS median speech (rendered), Ep 1
+// final -19.7 (clip gain + Volume only, effects left out). Default -16; the "Target loudness"
+// box sets it per run and analyse.py gets the same value.
+var DEFAULT_TARGET = -16, TARGET = DEFAULT_TARGET, BOOST_MAX = 24, OFF = 1.5; // OFF: dB from TARGET that counts as off
 var PEAK_MAX = -1; // as analyse.py: a clip held below target by a loud word is not "off"
 function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > PEAK_MAX - 0.6); }
 function fixBy(c) { return Math.min(TARGET - c.loudness, PEAK_MAX - c.peak); }
@@ -184,7 +185,7 @@ module.exports = function (api) {
   }
   function run(params) {
     var tg = targetOf(params.target);
-    if (tg === null) return Promise.resolve({ ok: false, error: "Target loudness \"" + params.target + "\" not understood (-30 to -6 LUFS, e.g. -14). Nothing was changed." });
+    if (tg === null) return Promise.resolve({ ok: false, error: "Target loudness \"" + params.target + "\" not understood (-30 to -6 LUFS, e.g. -16). Nothing was changed." });
     TARGET = tg;
     var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = params.onlyListed ? [] : parseTracks(params.check, "A18, A19"), dir;
     // "Only the dialogue tracks listed" (Lee, 12 Dec 20:51): the mixed tracks are skipped, so

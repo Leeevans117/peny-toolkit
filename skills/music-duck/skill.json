@@ -1,7 +1,7 @@
 {
   "id": "music-duck",
   "name": "Duck Music",
-  "description": "Ducks the music under dialogue on a safe copy of the active sequence. Every music clip goes to -6 dB (clip gain if Premiere lets a script set it, else the difference goes in Volume); wherever a dialogue clip plays the music Volume dips to -14 dB on top of that (-20 dB in total; every dialogue track the same, Commentator / IV included), and on the NAT track only where its waveform holds real speech (not room tone or hiss). Fades down over 0.6 s into the speech and up over 0.6 s after it (both settings), two keyframes per ramp and none while the level holds; gaps under 3 s stay down. Existing music Volume keyframes on the copy are replaced. Nothing is saved. Tick \"Only between In and Out\" to change only the music between the sequence's In and Out points: clips outside are not touched, and a clip crossing In or Out keeps its level outside the range (a key on the edge holds it).",
+  "description": "Ducks the music under dialogue on a safe copy of the active sequence. Every music clip goes to -6 dB (clip gain if Premiere lets a script set it, else the difference goes in Volume); wherever a dialogue clip plays the music Volume dips to -14 dB on top of that (-20 dB in total; every dialogue track the same, Commentator / IV included), and on the NAT track only where its waveform holds real speech (not room tone or hiss). Fades down over 0.6 s into the speech and up over 0.6 s after it (both settings), two keyframes per ramp and none while the level holds; gaps of 3 s or more come fully back up; shorter gaps rise 7 dB and dip again (both settings), and gaps too short for the two fades stay down. Existing music Volume keyframes on the copy are replaced. Nothing is saved. Tick \"Only between In and Out\" to change only the music between the sequence's In and Out points: clips outside are not touched, and a clip crossing In or Out keeps its level outside the range (a key on the edge holds it).",
   "order": 7.3,
   "icon": "icon.svg",
   "tint": [
@@ -36,6 +36,16 @@
       "id": "upRamp",
       "label": "Fade up, s",
       "placeholder": "0.6"
+    },
+    {
+      "id": "gapBump",
+      "label": "Short gap rise, dB (music comes up this much between close lines)",
+      "placeholder": "7"
+    },
+    {
+      "id": "gapFull",
+      "label": "Full rise if gap at least, s",
+      "placeholder": "3"
     },
     {
       "id": "inOut",

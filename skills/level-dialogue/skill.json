@@ -1,14 +1,14 @@
 {
   "id": "level-dialogue",
   "name": "Level Dialogue",
-  "description": "Evens out dialogue on a safe copy: each clip's speech to the target loudness (-14 LUFS unless set; Lee's own Ep 2 mix measured -13.8), quiet phrases raised with a few straight Volume keys, room tone between phrases never raised, loud words kept under -1 dB. Boosts clips too quiet for Volume with Amplify; marks clips that still need Audio Gain or a listen. Tick \"Only between In and Out\" to level only the speech between the sequence's In and Out points: only that part is rendered and measured, clips outside are not touched, and a clip crossing In or Out keeps its level outside the range (Volume keys only, no Amplify, on such a clip). With \"Only the tracks I list\" ticked (the default) the mixed tracks box is ignored: none of their one-track renders runs and nothing on them changes.",
+  "description": "Evens out dialogue on a safe copy: each clip's speech to the target loudness (-16 LUFS unless set), quiet phrases raised with a few straight Volume keys, room tone between phrases never raised, loud words kept under -1 dB. Boosts clips too quiet for Volume with Amplify; marks clips that still need Audio Gain or a listen. Tick \"Only between In and Out\" to level only the speech between the sequence's In and Out points: only that part is rendered and measured, clips outside are not touched, and a clip crossing In or Out keeps its level outside the range (Volume keys only, no Amplify, on such a clip). With \"Only the tracks I list\" ticked (the default) the mixed tracks box is ignored: none of their one-track renders runs and nothing on them changes.",
   "order": 7.2,
   "icon": "icon.svg",
   "entry": "premiere.jsx",
   "panel": "panel.js",
   "inputs": [
     { "id": "tracks", "label": "Dialogue tracks", "placeholder": "A5-A16" },
-    { "id": "target", "label": "Target loudness, LUFS speech", "placeholder": "-14" },
+    { "id": "target", "label": "Target loudness, LUFS speech", "placeholder": "-16" },
     { "id": "check", "label": "Mixed tracks (speech checked first)", "placeholder": "A18, A19" },
     { "id": "onlyListed", "type": "checkbox", "label": "Only the tracks I list (ignore all other tracks)", "default": true },
     { "id": "inOut", "type": "checkbox", "label": "Only between In and Out", "default": false }
