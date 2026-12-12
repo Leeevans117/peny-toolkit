@@ -51,7 +51,7 @@ module.exports = function (api) {
     var bad = null;
     if (params.musicTracks && !P.trackSet(params.musicTracks)) bad = "Music tracks \"" + params.musicTracks + "\" not understood (e.g. A1-A4).";
     else if (params.dialogueTracks && !P.trackSet(params.dialogueTracks)) bad = "Dialogue tracks \"" + params.dialogueTracks + "\" not understood (e.g. A5-A17).";
-    [["target", "Dialogue target loudness", -30, -6], ["dipDb", "Music under dialogue", -60, 0], ["downRamp", "Fade down", 0, 5], ["upRamp", "Fade up", 0, 5], ["gapBump", "Short gap rise", 0, 60], ["gapFull", "Full rise if gap at least", 0, 30]].forEach(function (x) {
+    [["target", "Dialogue target loudness", -30, -6], ["dipDb", "Music under dialogue", -60, 0], ["downRamp", "Fade down", 0, 5], ["fadeInto", "Fade down ends into the line", 0, 5], ["upRamp", "Fade up", 0, 5], ["upDelay", "Fade up starts after the line", 0, 5], ["gapBump", "Short gap rise", 0, 60], ["gapFull", "Full rise if gap at least", 0, 30]].forEach(function (x) {
       var v = params[x[0]];
       if (bad || v === undefined || v === null || String(v).trim() === "") return;
       var n = parseFloat(String(v).replace(/dB|s$/ig, ""));
@@ -89,7 +89,7 @@ module.exports = function (api) {
       });
     }).then(function () {
       say("Dialogue levelled. Ducking music (don't switch sequences for this short step)…");
-      return api.skillAction("music-duck", "run", { musicTracks: params.musicTracks, dialogueTracks: params.dialogueTracks, dipDb: params.dipDb, downRamp: params.downRamp, upRamp: params.upRamp, gapBump: params.gapBump, gapFull: params.gapFull, inOut: !!range, range: range,
+      return api.skillAction("music-duck", "run", { musicTracks: params.musicTracks, dialogueTracks: params.dialogueTracks, dipDb: params.dipDb, downRamp: params.downRamp, fadeInto: params.fadeInto, upRamp: params.upRamp, upDelay: params.upDelay, gapBump: params.gapBump, gapFull: params.gapFull, inOut: !!range, range: range,
         embedded: true, onStep: function (id) { task.step("duck2-" + id); }, onStatus: function (t) { say(t); } });
     }).then(function (r) {
       duck = r;

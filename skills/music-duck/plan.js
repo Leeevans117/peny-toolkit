@@ -6,8 +6,10 @@
  * 1. Step function: every moment covered by a region sits at the deepest covering level
  *    (FULL under every dialogue track: Commentator, IV and every other track alike), else UP (-6). Neighbouring regions merge.
  * 2. Gaps under GAP_FILL s between two ducked stretches stay down (at the shallower of the two).
- * 3. Ramps: each ducked stretch [a, b] at level L wants the music at UP until a - DOWN_RAMP,
- *    a straight line down to L at a, L until b + UP_DELAY, then a straight line back up to UP
+ * 3. Ramps: each ducked stretch [a, b] at level L wants the music at UP until
+ *    a + INTO - DOWN_RAMP, a straight line down to L at a + INTO (the fade finishes INTO s
+ *    after the line starts, so the music is still partly up as the first word lands: no quiet
+ *    hole before it), L until b + UP_DELAY, then a straight line back up to UP
  *    over UP_RAMP. The music follows the lowest of these at every moment, so the deeper duck
  *    always wins and overlapping ramps never fight.
  * 4. That curve is sampled every STEP s and reduced to its corners, then thinned so Lee can
@@ -21,12 +23,20 @@
 // clip gain (-20 total); shorter ramps, 0.6 s each way (his own Ep 1 dips). The panel can pass
 // other values (skill.json settings).
 var UP = -6, DIP = -14, FULL = UP + DIP;
-var GAP_FILL = 3, DOWN_RAMP = 0.6, UP_RAMP = 0.6, UP_DELAY = 0.1;
+var GAP_FILL = 3, DOWN_RAMP = 0.6, UP_RAMP = 0.6;
+// 12 Dec 2026 (21:31): the fade up starts as the line ends (it waited 0.1 s). Ep 2 Mix3 Copy 01
+// clips end a median 0.08 s after the last word, so the music starts back ~0.1 s after it.
+var UP_DELAY = 0;
 // Lee, 12 Dec 2026 (21:13): a gap shorter than GAP_FILL s is not held flat: the music rises
 // GAP_BUMP dB above the dip (-14 -> -7 Volume), holds, and dips again for the next line, with
 // the same fades. A gap too short for both fades and the lead (UP_DELAY + fade up + fade
 // down) stays down. GAP_BUMP 0: every short gap stays down, as before.
 var GAP_BUMP = 7;
+// Lee, 12 Dec 2026 (21:27): "dip slightly over the dialogue": the fade down was all before the
+// line, leaving a quiet moment before each one. His own Ep 1 dips (dip-analysis.md): the fade
+// starts ~0.2 s before the dialogue clip and finishes ~0.4 s into it (clips trimmed to within
+// 0.25 s of the first word there). INTO 0: the old timing (fully down as the line starts).
+var INTO = 0.4;
 var STEP = 0.01, TOL = 0.05, SAME = 0.05;
 var VOL_MAX = 15, VOL_MIN = -96;
 
@@ -87,23 +97,25 @@ function envelope(st, end, o) {
   var n = Math.ceil(end / STEP) + 2, env = new Float64Array(n), i;
   for (i = 0; i < n; i++) env[i] = o.up;
   st.forEach(function (s) {
-    var t0 = s.a - o.down, t3 = s.b + o.delay + o.upRamp;
+    var t1 = s.a + o.into, t0 = t1 - o.down, t2 = s.b + o.delay, t3 = t2 + o.upRamp;
     var i0 = Math.max(0, Math.floor(t0 / STEP)), i1 = Math.min(n - 1, Math.ceil(t3 / STEP));
     for (i = i0; i <= i1; i++) {
-      var t = i * STEP, v;
-      if (t < s.a) v = o.up + (s.level - o.up) * Math.max(0, Math.min(1, (t - t0) / o.down));
-      else if (t <= s.b + o.delay) v = s.level;
-      else v = s.level + (o.up - s.level) * Math.max(0, Math.min(1, (t - s.b - o.delay) / o.upRamp));
+      var t = i * STEP;
+      // Down line and up line, each held at L past its end; the higher of the two (a line
+      // shorter than the fade into it gives a shallow V, never a jump).
+      var dn = t >= t1 ? s.level : (o.down > 0 ? o.up + (s.level - o.up) * Math.max(0, (t - t0) / o.down) : o.up);
+      var upv = t <= t2 ? s.level : (o.upRamp > 0 ? s.level + (o.up - s.level) * Math.min(1, (t - t2) / o.upRamp) : o.up);
+      var v = Math.max(dn, upv);
       if (v < env[i]) env[i] = v;
     }
   });
   // Short-gap bumps: from the line before, wait the lead, fade up to (shallower side + bump)
-  // over the fade up, hold, fade down to the next line's level so it is there at its start.
+  // over the fade up, hold, fade down to the next line's level, there INTO s into that line.
   // Lower than either neighbour's own full-rise ramps, so the lowest wins here as elsewhere.
   (o.bumps || []).forEach(function (g) {
     var top = Math.min(o.up, Math.max(g.from, g.to) + o.bump);
-    var u0 = g.a + o.delay, u1 = u0 + o.upRamp, d0 = g.b - o.down;
-    var i0 = Math.max(0, Math.floor(g.a / STEP)), i1 = Math.min(n - 1, Math.ceil(g.b / STEP));
+    var u0 = g.a + o.delay, u1 = u0 + o.upRamp, d1 = g.b + o.into, d0 = d1 - o.down;
+    var i0 = Math.max(0, Math.floor(g.a / STEP)), i1 = Math.min(n - 1, Math.ceil(d1 / STEP));
     for (i = i0; i <= i1; i++) {
       var t = i * STEP, v;
       if (t <= u0) v = g.from;
@@ -162,7 +174,7 @@ function valueAt(keys, t) {
 }
 
 function plan(opts) {
-  var o = { up: UP, gap: GAP_FILL, bump: GAP_BUMP, down: DOWN_RAMP, upRamp: UP_RAMP, delay: UP_DELAY, frame: 0.04 };
+  var o = { up: UP, gap: GAP_FILL, bump: GAP_BUMP, down: DOWN_RAMP, upRamp: UP_RAMP, delay: UP_DELAY, into: INTO, frame: 0.04 };
   for (var k in opts) if (opts.hasOwnProperty(k) && opts[k] !== undefined && k !== "regions" && k !== "music") o[k] = opts[k];
   var music = opts.music || [], end = 0;
   music.forEach(function (m) { if (m.end > end) end = m.end; });
@@ -278,4 +290,4 @@ function regionsFrom(scan, rl, natRegions, levels) {
 }
 
 module.exports = { plan: plan, overlaps: overlaps, crosses: crosses, edgeKeys: edgeKeys, BLEND: BLEND, trackSet: trackSet, isNat: isNat, roles: roles, regionsFrom: regionsFrom, steps: steps, fillGaps: fillGaps, envelope: envelope, corners: corners, thin: thin, valueAt: valueAt,
-  UP: UP, DIP: DIP, FULL: FULL, GAP_FILL: GAP_FILL, GAP_BUMP: GAP_BUMP, DOWN_RAMP: DOWN_RAMP, UP_RAMP: UP_RAMP, UP_DELAY: UP_DELAY };
+  UP: UP, DIP: DIP, FULL: FULL, GAP_FILL: GAP_FILL, GAP_BUMP: GAP_BUMP, INTO: INTO, DOWN_RAMP: DOWN_RAMP, UP_RAMP: UP_RAMP, UP_DELAY: UP_DELAY };
