@@ -1,7 +1,7 @@
 /* Duck music under dialogue, panel side (Node). On a safe copy of the active sequence:
  * 1. premiere.jsx "copy" (Make safe copy unless already on a TOOLKIT COPY), "tracks", "scan".
  * 2. Track roles (plan.js): music A1-A4, dialogue A5-A17 by default; the dialogue track whose
- *    name contains "NAT" is the NAT track; Commentator / IV tracks get the lighter duck.
+ *    name contains "NAT" is the NAT track; every other dialogue track ducks the full amount (Commentator / IV too, Lee 12 Dec).
  * 3. detect.py rebuilds the NAT track from its source files and finds where it holds real
  *    speech (loudness over the recording's floor, voice band, Silero VAD).
  * 4. premiere.jsx "gain": clip gain to -6 dB on every music clip if QE will take it, else the

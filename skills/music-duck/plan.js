@@ -4,7 +4,7 @@
  * plan({ regions: [{a, b, level}], music: [{key, start, end, gainDb}], ... }) works in
  * sequence seconds and total music level (clip gain + Volume, dB):
  * 1. Step function: every moment covered by a region sits at the deepest covering level
- *    (-18 speakers, -11 commentator/IV), else UP (-6). Neighbouring regions merge.
+ *    (-18 under every dialogue track, Commentator / IV too since 12 Dec), else UP (-6). Neighbouring regions merge.
  * 2. Gaps under GAP_FILL s between two ducked stretches stay down (at the shallower of the two).
  * 3. Ramps: each ducked stretch [a, b] at level L wants the music at UP until a - DOWN_RAMP,
  *    a straight line down to L at a, L until b + UP_DELAY, then a straight line back up to UP
@@ -176,8 +176,9 @@ function trackSet(text) {
   });
   return any ? out : null;
 }
-// Commentator / interview tracks get the lighter duck: name contains "Commentator" or the
-// word "IV" (capitals, on its own: "Orbea IV", "IV Tony"; not "Ivan" or "DIVE").
+// Commentator / interview tracks: name contains "Commentator" or the word "IV" (capitals, on its
+// own: "Orbea IV", "IV Tony"; not "Ivan" or "DIVE"). Reported only: since 12 Dec (Lee, after
+// Ep 2's KAOS interview on Commentator 1) they duck the full amount like every other track.
 function isLight(name) { return /commentator/i.test(name) || /(^|[^A-Za-z])IV([^A-Za-z]|$)/.test(name); }
 function isNat(name) { return /NAT/.test(String(name || "")); }
 
@@ -187,7 +188,7 @@ function roles(tracks, musicText, dialogueText) {
   return tracks.map(function (t) {
     var r = { index: t.index, label: "A" + (t.index + 1), name: String(t.name || ""), muted: !!t.muted, role: null, light: false };
     if (mu[t.index]) r.role = "music";
-    else if (di[t.index]) { r.role = isNat(r.name) ? "nat" : "dialogue"; r.light = r.role === "dialogue" && isLight(r.name); }
+    else if (di[t.index]) { r.role = isNat(r.name) ? "nat" : "dialogue"; r.commentator = r.role === "dialogue" && isLight(r.name); }
     return r;
   });
 }

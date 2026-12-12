@@ -78,10 +78,14 @@ test("a clip that starts mid-ramp gets one key on its first frame, with the ramp
   assert.deepEqual(k[0], [19.5, -6]);
   assert.equal(k.length, 4, JSON.stringify(k)); // edge key, bottom of the down ramp, two up-ramp keys
 });
-test("track roles: NAT found by name wherever it is, Commentator / IV lighter, others full", function () {
+test("track roles: NAT found by name wherever it is; Commentator / IV duck the full amount like the rest", function () {
   var rl = P.roles([{ index: 0, name: "Audio 1" }, { index: 4, name: "Commentator 1" }, { index: 9, name: "Tahnee 1 (Home) " }, { index: 14, name: "Orbea IV " },
     { index: 15, name: "Dialogue" }, { index: 16, name: "NAT + Dialogue" }, { index: 17, name: "Audio 9" }], "A1-A4", "A5-A17");
-  assert.deepEqual(rl.map(function (r) { return r.role + (r.light ? "/light" : ""); }), ["music", "dialogue/light", "dialogue", "dialogue/light", "dialogue", "nat", "null"]);
+  assert.deepEqual(rl.map(function (r) { return r.role + (r.light ? "/light" : ""); }), ["music", "dialogue", "dialogue", "dialogue", "dialogue", "nat", "null"]);
+  assert.deepEqual(rl.map(function (r) { return !!r.commentator; }), [false, true, false, true, false, false, false]);
+  // Ep 2 regression (12 Dec): KAOS EOY IV on A5 "Commentator 1" got -11 and the music sounded up.
+  var g = P.regionsFrom({ clips: [{ track: 4, start: 168.88, end: 174.28, name: "KAOS EOY IV", key: "k" }] }, rl, {});
+  assert.deepEqual(g.map(function (x) { return x.level; }), [P.FULL]);
   assert.equal(P.isLight("Ivan"), false); assert.equal(P.isLight("DIVE cam"), false); assert.equal(P.isLight("IV Tony"), true);
 });
 test("regions: muted dialogue tracks and disabled clips are left out", function () {
@@ -155,14 +159,14 @@ test("end to end: copy made, original untouched, music keyed on the copy, QE gai
   var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
   var hiss = rep.nat.clips.filter(function (c) { return /^16:/.test(c.id) && c.regions.length && c.regions[0][0] >= 59; });
   assert.equal(hiss.length, 0, JSON.stringify(rep.nat.clips));
-  // Regions: commentator 5-9 at -11, NAT speech ~20-21.4 at -18, Tony 50-55 at -18; muted Chris left out.
+  // Regions: commentator 5-9 at -18 (full, Lee 12 Dec), NAT speech ~20-21.4 at -18, Tony 50-55 at -18; muted Chris left out.
   var levels = rep.stretches.map(function (s) { return s.level; });
-  assert.deepEqual(levels, [-11, -18, -18]);
+  assert.deepEqual(levels, [-18, -18, -18]);
   assert.ok(!rep.regions.some(function (x) { return /chris/.test(x.why); }));
-  // The copy's music-a (gain -10): Volume keys = total + 10, i.e. +4 up, -1 under the commentator, -8 under NAT.
+  // The copy's music-a (gain -10): Volume keys = total + 10, i.e. +4 up, -8 under the commentator and NAT alike.
   var ca = copy.audioTracks[0].clips[0]._level, vals = ca._keys.map(function (k) { return Math.round((20 * Math.log10(k.v) + 15) * 100) / 100; });
   assert.equal(ca._tv, true);
-  assert.equal(vals[0], 4); assert.ok(vals.indexOf(-1) >= 0, vals); assert.ok(vals.indexOf(-8) >= 0, vals); assert.equal(vals[vals.length - 1], 4);
+  assert.equal(vals[0], 4); assert.ok(vals.indexOf(-1) < 0, String(vals)); assert.ok(vals.indexOf(-8) >= 0, String(vals)); assert.equal(vals[vals.length - 1], 4);
   // music-b's old keys are gone; its new ones are relative to its in point (0) and start (40).
   var cb = copy.audioTracks[0].clips[1]._level;
   assert.ok(!cb._keys.some(function (k) { return k.v === 0.1 || k.v === 0.02; }), JSON.stringify(cb._keys));
@@ -187,7 +191,7 @@ test("end to end: when QE does take the gain write, clips go to -6 dB and Volume
   assert.equal(copy.audioTracks[0].clips[0]._gain, -6);
   assert.equal(r.details.gainPaths.gain, 2);
   var vals = copy.audioTracks[0].clips[0]._level._keys.map(function (k) { return Math.round((20 * Math.log10(k.v) + 15) * 100) / 100; });
-  assert.equal(vals[0], 0); assert.ok(vals.indexOf(-5) >= 0, vals); assert.ok(vals.indexOf(-12) >= 0, vals);
+  assert.equal(vals[0], 0); assert.ok(vals.indexOf(-5) < 0, String(vals)); assert.ok(vals.indexOf(-12) >= 0, String(vals));
   assert.equal(h.P.main.audioTracks[0].clips[0]._gain, -10);
 });
 
