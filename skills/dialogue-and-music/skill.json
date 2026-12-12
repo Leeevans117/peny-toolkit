@@ -1,7 +1,7 @@
 {
   "id": "dialogue-and-music",
   "name": "Level dialogue + duck music",
-  "description": "Both audio passes in one go on one safe copy: Level Dialogue first (each clip's speech to the target loudness, -16 LUFS unless set, quiet phrases raised, Amplify where Volume is not enough), then Duck Music on the same copy, so the music dips under the levelled dialogue (-6 dB clip gain, music Volume -14 dB under speech, -20 dB in total, fades 0.6 s; NAT only where it holds speech). Tick \"Only between In and Out\" to change only what plays between the sequence's In and Out points. One progress bar and one summary; each pass also writes its own report. Nothing is saved.",
+  "description": "Both audio passes in one go on one safe copy: Level Dialogue first (each clip's speech to the target loudness, -16 LUFS unless set, quiet phrases raised, Amplify where Volume is not enough), then Duck Music on the same copy, so the music dips under the levelled dialogue (-6 dB clip gain, music Volume -14 dB under speech, -20 dB in total, fades 0.6 s; NAT only where it holds speech). Tick \"Only between In and Out\" to change only what plays between the sequence's In and Out points. One progress bar and one summary; each pass also writes its own report. Nothing is saved. The fade down overlaps the start of each line: it starts 0.2 s before the dialogue clip and finishes 0.4 s into it (Lee's own Ep 1 dips), so there is no quiet moment before anyone speaks; \"Fade down ends this far into the line\" changes the 0.4 (0: fully down as the line starts).",
   "order": 7.35,
   "icon": "icon.svg",
   "tint": [
@@ -51,6 +51,11 @@
       "id": "downRamp",
       "label": "Fade down, s",
       "placeholder": "0.6"
+    },
+    {
+      "id": "fadeInto",
+      "label": "Fade down ends this far into the line, s (music overlaps the first word)",
+      "placeholder": "0.4"
     },
     {
       "id": "upRamp",
