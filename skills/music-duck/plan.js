@@ -23,7 +23,10 @@
 // clip gain (-20 total); shorter ramps, 0.6 s each way (his own Ep 1 dips). The panel can pass
 // other values (skill.json settings).
 var UP = -6, DIP = -14, FULL = UP + DIP;
-var GAP_FILL = 3, DOWN_RAMP = 0.6, UP_RAMP = 0.6, UP_DELAY = 0.1;
+var GAP_FILL = 3, DOWN_RAMP = 0.6, UP_RAMP = 0.6;
+// 12 Dec 2026 (21:31): the fade up starts as the line ends (it waited 0.1 s). Ep 2 Mix3 Copy 01
+// clips end a median 0.08 s after the last word, so the music starts back ~0.1 s after it.
+var UP_DELAY = 0;
 // Lee, 12 Dec 2026 (21:13): a gap shorter than GAP_FILL s is not held flat: the music rises
 // GAP_BUMP dB above the dip (-14 -> -7 Volume), holds, and dips again for the next line, with
 // the same fades. A gap too short for both fades and the lead (UP_DELAY + fade up + fade

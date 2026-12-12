@@ -95,15 +95,16 @@ module.exports = function (api) {
       if (isNaN(x) || x < lo || x > hi) throw { stop: what + " \"" + v + "\" not understood (" + lo + " to " + hi + ")." };
       return x;
     }
-    var dip, down, upR, bump, gapFull, into;
+    var dip, down, upR, bump, gapFull, into, delay;
     try { dip = num(params.dipDb, P.DIP, -60, 0, "Music under dialogue"); down = num(params.downRamp, P.DOWN_RAMP, 0, 5, "Fade down"); upR = num(params.upRamp, P.UP_RAMP, 0, 5, "Fade up");
       bump = num(params.gapBump, P.GAP_BUMP, 0, 60, "Short gap rise"); gapFull = num(params.gapFull, P.GAP_FILL, 0, 30, "Full rise if gap at least");
-      into = num(params.fadeInto, P.INTO, 0, 5, "Fade down ends into the line"); }
+      into = num(params.fadeInto, P.INTO, 0, 5, "Fade down ends into the line");
+      delay = num(params.upDelay, P.UP_DELAY, 0, 5, "Fade up starts after the line"); }
     catch (e) { return Promise.resolve({ ok: false, error: e.stop }); }
     var full = GAIN_TARGET + dip;
     var t0 = Date.now(), dir = null, copyInfo, range = null, crossing = {}, tr, rl, scan, nat = [], det = { clips: [], missing: [] }, gains, music, plan, regions, written = [];
     var report = { started: new Date().toISOString(), settings: { musicTracks: musicText, dialogueTracks: dialogueText, up: P.UP, dipVolume: dip, full: full,
-      gapFill: gapFull, gapBump: bump, fadeInto: into, downRamp: down, upRamp: upR, upDelay: P.UP_DELAY, gainTarget: GAIN_TARGET } };
+      gapFill: gapFull, gapBump: bump, fadeInto: into, downRamp: down, upRamp: upR, upDelay: delay, gainTarget: GAIN_TARGET } };
     var task = null;
     function step(id) { if (task) task.step(id); if (typeof params.onStep === "function") params.onStep(id); }
     busy = "Duck music";
@@ -171,7 +172,7 @@ module.exports = function (api) {
       g.details.clips.forEach(function (c) { gains[c.key] = c; });
       music.forEach(function (c) { if (crossing[c.key]) gains[c.key] = { key: c.key, before: c.gainDb, after: c.gainDb, path: "volume", note: "crosses " + (c.start < range.a ? "In" : "Out") + ": clip gain left, only In to Out changed" }; });
       report.gain = { writes: g.details.gainWrites, test: g.details.test };
-      plan = P.plan({ regions: regions, down: down, upRamp: upR, gap: gapFull, bump: bump, into: into, frame: scan.fps > 0 ? 1 / scan.fps : 0.04,
+      plan = P.plan({ regions: regions, down: down, upRamp: upR, gap: gapFull, bump: bump, into: into, delay: delay, frame: scan.fps > 0 ? 1 / scan.fps : 0.04,
         music: music.map(function (c) { var x = gains[c.key] || {}; return { key: c.key, start: c.start, end: c.end, gainDb: typeof x.after === "number" ? x.after : null }; }) });
       step("keys");
       var byKey = {};

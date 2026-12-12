@@ -25,11 +25,11 @@ test("gaps under 3 s stay down at the shallower level; 3 s and over come back up
   assert.deepEqual(st[1], { a: 2, b: 6, level: -11 });
   assert.deepEqual(st[2], { a: 9, b: 10, level: -18 }); // 6 -> 9 is 3 s: not filled
 });
-// The timing tests below pass into: 0 (fully down as the line starts, the 19:51 / 21:13 shape);
+// The timing tests below pass into: 0, delay: 0.1 (fully down as the line starts, fade up 0.1 s after: the 19:51 / 21:13 shape);
 // the 21:27 overlap (INTO) has its own test after them.
 test("ramps (Lee, 12 Dec 19:51): down over 0.6 s ending at speech, up over 0.6 s from 0.1 s after it; Volume -14 under dialogue", function () {
   assert.equal(P.DIP, -14); assert.equal(P.FULL, -20); assert.equal(P.DOWN_RAMP, 0.6); assert.equal(P.UP_RAMP, 0.6);
-  var r = P.plan({ into: 0, regions: [{ a: 20, b: 25, level: P.FULL }], music: [{ key: "m", start: 0, end: 60, gainDb: -6 }] });
+  var r = P.plan({ into: 0, delay: 0.1, regions: [{ a: 20, b: 25, level: P.FULL }], music: [{ key: "m", start: 0, end: 60, gainDb: -6 }] });
   near(P.valueAt(r.curve, 19.3), -6); near(P.valueAt(r.curve, 19.7), -13, 0.1); near(P.valueAt(r.curve, 20), -20);
   near(P.valueAt(r.curve, 25.1), -20); near(P.valueAt(r.curve, 25.4), -13, 0.1); near(P.valueAt(r.curve, 25.7), -6);
   var k = r.clips[0].keys.map(function (x) { return [x.t, x.db]; });
@@ -40,14 +40,14 @@ test("ramps (Lee, 12 Dec 19:51): down over 0.6 s ending at speech, up over 0.6 s
   assert.ok(k.some(function (x) { return Math.abs(x[0] - 25.1) < 0.02 && x[1] === -14; }), JSON.stringify(k));
   assert.ok(k.some(function (x) { return Math.abs(x[0] - 25.7) < 0.02 && x[1] === 0; }), JSON.stringify(k));
   // Other settings are passed straight through (skill.json): 1 s down, 1.5 s up.
-  var r2 = P.plan({ into: 0, regions: [{ a: 20, b: 25, level: P.FULL }], down: 1, upRamp: 1.5, music: [{ key: "m", start: 0, end: 60, gainDb: -6 }] });
+  var r2 = P.plan({ into: 0, delay: 0.1, regions: [{ a: 20, b: 25, level: P.FULL }], down: 1, upRamp: 1.5, music: [{ key: "m", start: 0, end: 60, gainDb: -6 }] });
   assert.deepEqual(r2.clips[0].keys.map(function (x) { return [x.t, x.db]; }), [[19, 0], [20, -14], [25.1, -14], [26.6, 0]]);
   assert.equal(k.length, 4);
 });
 test("short gaps (Lee, 12 Dec 21:13): 2 s gap rises 7 dB and dips again; 1 s gap stays down; 4 s gap comes fully up", function () {
   assert.equal(P.GAP_BUMP, 7); assert.equal(P.GAP_FILL, 3);
   function keys(gap, o) {
-    var x = { into: 0, regions: [{ a: 10, b: 14, level: P.FULL }, { a: 14 + gap, b: 20, level: P.FULL }], music: [{ key: "m", start: 0, end: 40, gainDb: -6 }] };
+    var x = { into: 0, delay: 0.1, regions: [{ a: 10, b: 14, level: P.FULL }, { a: 14 + gap, b: 20, level: P.FULL }], music: [{ key: "m", start: 0, end: 40, gainDb: -6 }] };
     for (var k in o || {}) x[k] = o[k];
     return P.plan(x).clips[0].keys.map(function (p) { return [p.t, p.db]; });
   }
@@ -67,12 +67,12 @@ test("short gaps (Lee, 12 Dec 21:13): 2 s gap rises 7 dB and dips again; 1 s gap
   assert.deepEqual(keys(2, { bump: 30 }), [[9.4, 0], [10, -14], [14.1, -14], [14.7, 0], [15.4, 0], [16, -14], [20.1, -14], [20.7, 0]]);
 });
 test("a lighter duck inside a deeper one never pulls the music up; ramps never fight", function () {
-  var r = P.plan({ into: 0, regions: [{ a: 10, b: 20, level: -18 }, { a: 12, b: 14, level: -11 }], music: [{ key: "m", start: 0, end: 40, gainDb: -6 }] });
+  var r = P.plan({ into: 0, delay: 0.1, regions: [{ a: 10, b: 20, level: -18 }, { a: 12, b: 14, level: -11 }], music: [{ key: "m", start: 0, end: 40, gainDb: -6 }] });
   for (var t = 10; t <= 20.1; t += 0.05) assert.ok(P.valueAt(r.curve, t) <= -17.99, "at " + t);
   // The curve only ever moves one way between corners (no zigzag).
   for (var i = 2; i < r.curve.length; i++) assert.ok(r.curve[i][0] > r.curve[i - 1][0]);
 });
-test("fade down overlaps the line (Lee, 12 Dec 21:27): starts 0.2 s before it, down 0.4 s into it; no quiet hole", function () {
+test("fade down overlaps the line (Lee, 12 Dec 21:27): starts 0.2 s before it, down 0.4 s into it; no quiet hole; fade up from the line end (21:31)", function () {
   assert.equal(P.INTO, 0.4);
   function keys(regions, o) {
     var x = { regions: regions, music: [{ key: "m", start: 0, end: 40, gainDb: -6 }] };
@@ -80,27 +80,30 @@ test("fade down overlaps the line (Lee, 12 Dec 21:27): starts 0.2 s before it, d
     return P.plan(x).clips[0].keys.map(function (p) { return [p.t, p.db]; });
   }
   var L = P.FULL;
-  // One line 10-14: Lee's own Ep 1 timing (fade from 0.2 s before to 0.4 s in); fade up as before.
+  // One line 10-14: Lee's own Ep 1 timing (fade from 0.2 s before to 0.4 s in); fade up from the line end.
   var k = keys([{ a: 10, b: 14, level: L }]);
-  assert.deepEqual(k, [[9.8, 0], [10.4, -14], [14.1, -14], [14.7, 0]]);
+  assert.deepEqual(k, [[9.8, 0], [10.4, -14], [14, -14], [14.6, 0]]);
   // The music is still partly up as the line starts (no hole): a third of the way down (Volume about -4.7).
   near(P.valueAt(P.plan({ regions: [{ a: 10, b: 14, level: L }], music: [] }).curve, 10), P.UP + (L - P.UP) / 3, 0.1);
   // Short gap bump: the dip back down also lands 0.4 s into the next line.
-  assert.deepEqual(keys([{ a: 10, b: 14, level: L }, { a: 16, b: 20, level: L }]), [[9.8, 0], [10.4, -14], [14.1, -14], [14.7, -7], [15.8, -7], [16.4, -14], [20.1, -14], [20.7, 0]]);
+  assert.deepEqual(keys([{ a: 10, b: 14, level: L }, { a: 16, b: 20, level: L }]), [[9.8, 0], [10.4, -14], [14, -14], [14.6, -7], [15.8, -7], [16.4, -14], [20, -14], [20.6, 0]]);
   // Full rise in a long gap: same.
-  assert.deepEqual(keys([{ a: 10, b: 14, level: L }, { a: 18, b: 20, level: L }]), [[9.8, 0], [10.4, -14], [14.1, -14], [14.7, 0], [17.8, 0], [18.4, -14], [20.1, -14], [20.7, 0]]);
-  // A gap that stays down (1 s) and the 1.3 s smallest bump are as before.
-  assert.deepEqual(keys([{ a: 10, b: 14, level: L }, { a: 15, b: 20, level: L }]), [[9.8, 0], [10.4, -14], [20.1, -14], [20.7, 0]]);
+  assert.deepEqual(keys([{ a: 10, b: 14, level: L }, { a: 18, b: 20, level: L }]), [[9.8, 0], [10.4, -14], [14, -14], [14.6, 0], [17.8, 0], [18.4, -14], [20, -14], [20.6, 0]]);
+  // A gap that stays down (1 s) stays down (the smallest bump is 1.2 s: fade up + fade down).
+  assert.deepEqual(keys([{ a: 10, b: 14, level: L }, { a: 15, b: 20, level: L }]), [[9.8, 0], [10.4, -14], [20, -14], [20.6, 0]]);
   // A line shorter than the overlap: a shallow V, never a jump, never below the dip.
   var v = P.plan({ regions: [{ a: 10, b: 10.2, level: L }], music: [] }).curve;
   for (var t = 9; t < 12; t += 0.01) { var x = P.valueAt(v, t); assert.ok(x >= L - 1e-6 && x <= P.UP + 1e-6); }
   for (var i = 1; i < v.length; i++) assert.ok(v[i][0] > v[i - 1][0]);
   // Setting: 0 is the old timing; 0.6 starts the fade exactly at the line.
-  assert.deepEqual(keys([{ a: 10, b: 14, level: L }], { into: 0 }), [[9.4, 0], [10, -14], [14.1, -14], [14.7, 0]]);
-  assert.deepEqual(keys([{ a: 10, b: 14, level: L }], { into: 0.6 }), [[10, 0], [10.6, -14], [14.1, -14], [14.7, 0]]);
+  assert.deepEqual(keys([{ a: 10, b: 14, level: L }], { into: 0 }), [[9.4, 0], [10, -14], [14, -14], [14.6, 0]]);
+  assert.deepEqual(keys([{ a: 10, b: 14, level: L }], { into: 0.6 }), [[10, 0], [10.6, -14], [14, -14], [14.6, 0]]);
+  // Fade up: starts as the line ends (UP_DELAY 0); the setting adds a wait.
+  assert.equal(P.UP_DELAY, 0);
+  assert.deepEqual(keys([{ a: 10, b: 14, level: L }], { delay: 0.3 }), [[9.8, 0], [10.4, -14], [14.3, -14], [14.9, 0]]);
 });
 test("music clip gain: Volume carries the difference to the -6 dB total; +15 dB is the ceiling", function () {
-  var r = P.plan({ into: 0, regions: [], music: [{ key: "a", start: 0, end: 10, gainDb: -10 }, { key: "b", start: 0, end: 10, gainDb: -30 }, { key: "c", start: 0, end: 10, gainDb: null }] });
+  var r = P.plan({ into: 0, delay: 0.1, regions: [], music: [{ key: "a", start: 0, end: 10, gainDb: -10 }, { key: "b", start: 0, end: 10, gainDb: -30 }, { key: "c", start: 0, end: 10, gainDb: null }] });
   assert.equal(r.clips[0].static, 4); assert.equal(r.clips[0].ducked, false);
   assert.equal(r.clips[1].static, 15); assert.equal(r.clips[1].clamped, 2);
   assert.equal(r.clips[2].static, -6); assert.equal(r.clips[2].gainKnown, false);
@@ -109,7 +112,7 @@ test("keys: two per dip edge, none in holds, edge keys only when a clip starts o
   // Busy dialogue: overlapping regions, a lighter duck inside, short gaps (held down), a long gap.
   var regions = [{ a: 10, b: 14, level: -18 }, { a: 13, b: 20, level: -18 }, { a: 21, b: 22, level: -18 }, { a: 15, b: 16, level: -11 },
     { a: 30, b: 40, level: -11 }, { a: 41, b: 45, level: -11 }, { a: 60, b: 61, level: -18 }];
-  var r = P.plan({ into: 0, regions: regions, music: [{ key: "a", start: 0, end: 50, gainDb: -6 }, { key: "b", start: 50, end: 60.5, gainDb: -6 }, { key: "c", start: 70, end: 90, gainDb: -6 }] });
+  var r = P.plan({ into: 0, delay: 0.1, regions: regions, music: [{ key: "a", start: 0, end: 50, gainDb: -6 }, { key: "b", start: 50, end: 60.5, gainDb: -6 }, { key: "c", start: 70, end: 90, gainDb: -6 }] });
   // Edges: -6 -> -18 (9-10), -18 -> -6 (22.1-23.6), -6 -> -11 (29-30), -11 -> -6 (45.1-46.6), -6 -> -18 (59-60), up (61.1-62.6).
   var edges = 0;
   for (var i = 1; i < r.curve.length; i++) {
@@ -128,7 +131,7 @@ test("keys: two per dip edge, none in holds, edge keys only when a clip starts o
   assert.equal(c.static, 0); assert.equal(c.keys.length, 0); // nothing under clip c
 });
 test("a clip that starts mid-ramp gets one key on its first frame, with the ramp's value there", function () {
-  var r = P.plan({ into: 0, regions: [{ a: 20, b: 25, level: P.FULL }], music: [{ key: "m", start: 19.7, end: 40, gainDb: -6 }] });
+  var r = P.plan({ into: 0, delay: 0.1, regions: [{ a: 20, b: 25, level: P.FULL }], music: [{ key: "m", start: 19.7, end: 40, gainDb: -6 }] });
   var k = r.clips[0].keys.map(function (x) { return [x.t, x.db]; });
   assert.deepEqual(k[0], [19.7, -7]);
   assert.equal(k.length, 4, JSON.stringify(k)); // edge key, bottom of the down ramp, two up-ramp keys
@@ -160,7 +163,7 @@ test("Lee's 12 Dec screenshot: a hold across several dialogue clips, NAT gaps an
     { a: 24.2, b: 25, level: -18 }, { a: 26.1, b: 27, level: -18 }, { a: 28, b: 31, level: -18 }, // NAT speech with short gaps
     { a: 29, b: 40, level: -18 }];
   // Short gap rise off (bump 0): the 1.5 s gap would otherwise get its 7 dB rise (21:13 rule, tested above).
-  var r = P.plan({ into: 0, regions: regions, bump: 0, music: [{ key: "a", start: 0, end: 30, gainDb: -6 }, { key: "b", start: 30, end: 60, gainDb: -6 }] });
+  var r = P.plan({ into: 0, delay: 0.1, regions: regions, bump: 0, music: [{ key: "a", start: 0, end: 30, gainDb: -6 }, { key: "b", start: 30, end: 60, gainDb: -6 }] });
   // One dip: down 9.4-10, hold 10-40.1, up 40.1-40.7. Clip a: 2 keys (the down ramp). Clip b: 2 keys (the up ramp).
   assert.deepEqual(r.clips[0].keys.map(function (k) { return [k.t, k.db]; }), [[9.4, 0], [10, -12]]);
   assert.deepEqual(r.clips[1].keys.map(function (k) { return [k.t, k.db]; }), [[40.1, -12], [40.7, 0]]);
