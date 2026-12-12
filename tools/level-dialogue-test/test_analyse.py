@@ -114,5 +114,15 @@ class RealQuietClip(unittest.TestCase):
             # Re-run: no second boost, the same one stays (within a rounding step).
             self.assertLess(abs(q['delta']), 0.05); self.assertLess(abs(q['boost'] - p['boost']), 0.05)
 
+class Short(unittest.TestCase):
+    # Lee's Ep 2 run (12 Dec, In to Out): a clip piece of 0.3 s stopped the whole run with
+    # "operands could not be broadcast together with shapes (3,) (5,)".
+    def test_voice_share_one_value_per_frame(self):
+        rs = np.random.RandomState(1)
+        for n in [1, 2, 3, 4, 5, 6, 40]:
+            x = (rs.randn(int(n * A.SR * A.HOP)) * 0.1).astype(np.float32)
+            self.assertEqual(len(A.voice_share(x, n)), n)
+            self.assertEqual(len(A.vad(x, n)), n)
+
 if __name__ == '__main__':
     unittest.main()

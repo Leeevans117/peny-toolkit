@@ -77,3 +77,16 @@ test("dialogue stops: music not touched; music stops: says the dialogue is level
     assert.equal(r2.ok, false); assert.match(r2.error, /Music: stopped: Duck music stopped: no NAT \(the dialogue is levelled on the copy; nothing saved\)/);
   } finally { h2.done(); }
 });
+
+test("Duck Music's inputs are checked before the dialogue pass starts", async function () {
+  var h = harness({});
+  try {
+    var r = await h.mod.actions.run({ musicTracks: "A1-A", dialogueTracks: "A5-A17" });
+    assert.equal(r.ok, false); assert.match(r.error, /Music tracks "A1-A" not understood.*Nothing was changed/);
+    var r2 = await h.mod.actions.run({ musicTracks: "A1-A4", dipDb: "-14db", upRamp: "ten" });
+    assert.equal(r2.ok, false); assert.match(r2.error, /Fade up "ten" not understood/);
+    assert.equal(h.calls.length, 0);
+    var r3 = await h.mod.actions.run({ musicTracks: "A1-A4", dipDb: "-14db", downRamp: "0.6", upRamp: "0.6s" });
+    assert.equal(r3.ok, true, r3.error);
+  } finally { h.done(); }
+});

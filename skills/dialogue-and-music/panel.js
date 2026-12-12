@@ -11,6 +11,7 @@
 //      both passes' own reports.
 var fs = require("fs"), path = require("path"), os = require("os");
 var StepTask = require(path.join(__dirname, "..", "..", "core", "steps.js")).StepTask;
+var P = require(path.join(__dirname, "..", "music-duck", "plan.js"));
 
 var DUCK = [
   { id: "copy", label: "Duck music: checking the copy" },
@@ -29,6 +30,18 @@ module.exports = function (api) {
   var busy = null;
   function run(params) {
     params = params || {};
+    // Duck Music's inputs are checked before the dialogue pass (Lee's 20:00 run had "A1-A" for the
+    // music tracks, which Duck Music would only have refused after 14 minutes of levelling).
+    var bad = null;
+    if (params.musicTracks && !P.trackSet(params.musicTracks)) bad = "Music tracks \"" + params.musicTracks + "\" not understood (e.g. A1-A4).";
+    else if (params.dialogueTracks && !P.trackSet(params.dialogueTracks)) bad = "Dialogue tracks \"" + params.dialogueTracks + "\" not understood (e.g. A5-A17).";
+    [["dipDb", "Music under dialogue", -60, 0], ["downRamp", "Fade down", 0, 5], ["upRamp", "Fade up", 0, 5]].forEach(function (x) {
+      var v = params[x[0]];
+      if (bad || v === undefined || v === null || String(v).trim() === "") return;
+      var n = parseFloat(String(v).replace(/dB|s$/ig, ""));
+      if (isNaN(n) || n < x[2] || n > x[3]) bad = x[1] + " \"" + v + "\" not understood (" + x[2] + " to " + x[3] + ").";
+    });
+    if (bad) { api.status(bad + " Nothing was changed."); return Promise.resolve({ ok: false, error: bad + " Nothing was changed." }); }
     var task = new StepTask({ title: "Level dialogue + duck music", steps: STEPS, size: 1, defaults: DEFAULTS,
       historyFile: path.join(os.homedir(), ".peny-toolkit", "dialogue-and-music-eta.json"), onProgress: api.progress || function () {} });
     var t0 = Date.now(), range = null, dlg = null, duck = null;

@@ -70,7 +70,10 @@ def voice_share(x, n):
     fr[:k]=x[:k*L].reshape(k,L)
     spec=np.abs(np.fft.rfft(fr*np.hanning(L),axis=1))**2; f=np.fft.rfftfreq(L,1.0/SR)
     share=spec[:,(f>=VOICE[0])&(f<=VOICE[1])].sum(axis=1)/(spec[:,f>=VOICE_FROM].sum(axis=1)+1e-20)
-    return np.convolve(share,np.ones(VOICE_SMOOTH)/VOICE_SMOOTH,mode='same')
+    # 'same' returns max(n, VOICE_SMOOTH) values: a clip under 0.5 s (a sliver left by In to Out,
+    # Lee's Ep 2 run 12 Dec) got 5 for 3 frames. Centre the full convolution on the n frames.
+    full=np.convolve(share,np.ones(VOICE_SMOOTH)/VOICE_SMOOTH,mode='full'); o=(VOICE_SMOOTH-1)//2
+    return full[o:o+n]
 
 def vad(x, n):
     import speech
