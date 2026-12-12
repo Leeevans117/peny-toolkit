@@ -35,7 +35,7 @@ module.exports = function (api) {
     var bad = null;
     if (params.musicTracks && !P.trackSet(params.musicTracks)) bad = "Music tracks \"" + params.musicTracks + "\" not understood (e.g. A1-A4).";
     else if (params.dialogueTracks && !P.trackSet(params.dialogueTracks)) bad = "Dialogue tracks \"" + params.dialogueTracks + "\" not understood (e.g. A5-A17).";
-    [["dipDb", "Music under dialogue", -60, 0], ["downRamp", "Fade down", 0, 5], ["upRamp", "Fade up", 0, 5]].forEach(function (x) {
+    [["target", "Dialogue target loudness", -30, -6], ["dipDb", "Music under dialogue", -60, 0], ["downRamp", "Fade down", 0, 5], ["upRamp", "Fade up", 0, 5]].forEach(function (x) {
       var v = params[x[0]];
       if (bad || v === undefined || v === null || String(v).trim() === "") return;
       var n = parseFloat(String(v).replace(/dB|s$/ig, ""));
@@ -58,7 +58,7 @@ module.exports = function (api) {
       }
       task.step("level");
       say("Levelling dialogue" + (range ? " between In " + fmt(range.a) + " and Out " + fmt(range.b) : "") + "…");
-      return api.skillAction("level-dialogue", "run", { tracks: params.tracks, check: params.check, onlyListed: params.onlyListed !== false, inOut: !!range, range: range,
+      return api.skillAction("level-dialogue", "run", { tracks: params.tracks, target: params.target, check: params.check, onlyListed: params.onlyListed !== false, inOut: !!range, range: range,
         onStatus: function (t) { say("Levelling dialogue: " + t); } });
     }).then(function (r) {
       dlg = r;

@@ -49,7 +49,7 @@ function clipOn(seq, t) { return seq.audioTracks[t].clips[0]; }
 async function run(h, action) {
   delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
   var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-  return mod.actions[action || "run"]({ tracks: "A5-A10" });
+  return mod.actions[action || "run"]({ tracks: "A5-A10", target: -20 });
 }
 
 test("speech levelled to -20 LUFS with few keys; boost past +15 dB with Amplify; re-run without stacking; Lee's gain raised afterwards", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
@@ -142,7 +142,7 @@ test("In to Out only: clips outside untouched, clips crossing In/Out changed onl
     h.P.mutations.length = 0;
     delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
     var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-    var r = await mod.actions.run({ tracks: "A5-A9", inOut: true });
+    var r = await mod.actions.run({ tracks: "A5-A9", inOut: true, target: -20 });
     assert.equal(r.ok, true, r.error);
     console.log("In to Out: " + r.summary);
     assert.equal(h.P.project.activeSequence, seq, "no second copy");
@@ -187,7 +187,7 @@ test("Only the tracks I list: mixed tracks not rendered or changed when on; chec
     function go(only) {
       var tracks = [];
       for (var t = 0; t < 4; t++) tracks.push({ name: "Audio " + (t + 1), clips: [] });
-      tracks.push({ name: "Tony", clips: [{ name: "tony.wav", start: 1, source: scale(decode(TONY_A), 9) }] });   // A5: listed
+      tracks.push({ name: "Tony", clips: [{ name: "tony.wav", start: 1, source: scale(decode(TONY_A), 3) }] });   // A5: listed (at +9 its peaks hold it under -14)
       tracks.push({ name: "Mixed", clips: [{ name: "mixed.wav", start: 12, source: decode(LAURA) }] });           // A6: mixed
       var h = F.load({ name: "Ep 1 TOOLKIT COPY", layout: tracks });
       var renders = [];
@@ -203,12 +203,25 @@ test("Only the tracks I list: mixed tracks not rendered or changed when on; chec
     assert.ok(!on.h.P.mutations.some(function (m) { return /^mixed\.wav/.test(m); }), on.h.P.mutations.join(", "));
     assert.ok(on.h.P.mutations.some(function (m) { return /^tony\.wav/.test(m); }), "the listed track was levelled");
     assert.match(on.r.summary, /only A5 done, all other tracks ignored/);
+    // Default target since 12 Dec: -14 LUFS (Lee's own Ep 2 mix), Tony's line within 1.5 dB of it.
+    assert.match(on.r.summary, / 0 more than 1\.5 dB off -14 LUFS speech/);
     var off = await go(false);
     assert.equal(off.r.ok, true, off.r.error);
     assert.ok(off.renders.indexOf("5") >= 0, off.renders.join(" | "));
     assert.ok(off.h.P.mutations.some(function (m) { return /^mixed\.wav/.test(m); }), "off: the mixed line is levelled as before");
     assert.doesNotMatch(off.r.summary, /all other tracks ignored/);
   } finally { process.env.HOME = REAL_HOME; }
+});
+
+test("Target loudness box: a value it cannot read stops before anything changes", async function () {
+  var calls = [];
+  delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+  var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: function (p) { calls.push(p); return Promise.resolve({ ok: false, error: "no" }); }, skillDir: SKILL, status: function () {}, log: function () {} });
+  var r = await mod.actions.run({ tracks: "A5", target: "loud" });
+  assert.equal(r.ok, false); assert.match(r.error, /Target loudness "loud" not understood.*Nothing was changed/);
+  var r2 = await mod.actions.run({ tracks: "A5", target: "-3" });
+  assert.equal(r2.ok, false);
+  assert.equal(calls.length, 0);
 });
 
 test("premiere.jsx stays ExtendScript-safe (ES3)", function () {

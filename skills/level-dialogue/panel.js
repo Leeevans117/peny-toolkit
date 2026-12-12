@@ -16,7 +16,10 @@ function parseTracks(text, fallback) {
 }
 function tc(s) { var m = Math.floor(s / 60); return m + ":" + (s % 60 < 10 ? "0" : "") + (s % 60).toFixed(1); }
 function note(c, extra) { return "A" + (c.track + 1) + " | " + c.a.toFixed(3) + " | gain " + c.gain + " | " + extra; }
-var TARGET = -20, BOOST_MAX = 24, OFF = 1.5; // as analyse.py; OFF: dB from TARGET that counts as off
+// TARGET: speech loudness each clip is brought to. Lee's own Ep 2 mix (Mix3, 12 Dec) measured
+// -13.8 LUFS median speech (p10 -16.0, p90 -11.1) with this measure; -20 left his dialogue about
+// 6 dB down. The "Target loudness" box sets it per run; analyse.py gets the same value.
+var DEFAULT_TARGET = -14, TARGET = DEFAULT_TARGET, BOOST_MAX = 24, OFF = 1.5; // OFF: dB from TARGET that counts as off
 var PEAK_MAX = -1; // as analyse.py: a clip held below target by a loud word is not "off"
 function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > PEAK_MAX - 0.6); }
 function fixBy(c) { return Math.min(TARGET - c.loudness, PEAK_MAX - c.peak); }
@@ -89,7 +92,7 @@ module.exports = function (api) {
       });
       // The render of In to Out starts at In: clip times move by In and back.
       var off = range ? range.a : 0;
-      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, clips: clips.map(function (c) {
+      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, target: TARGET, clips: clips.map(function (c) {
         var x = {}; for (var k in c) if (c.hasOwnProperty(k)) x[k] = c[k];
         x.a = c.a - off; x.b = c.b - off; return x;
       }) }));
@@ -173,7 +176,16 @@ module.exports = function (api) {
     return { ok: true, summary: summary, details: { workFolder: dir, range: range, levelled: report.levelled ? report.levelled.length : undefined, outside: report.outside.map(function (c) { return "A" + (c.track + 1) + " " + tc(c.a) + " speech " + c.loudness.toFixed(1) + " LUFS"; }) } };
   }
 
+  // "Target loudness" box: blank means DEFAULT_TARGET; anything else must read as -30 to -6.
+  function targetOf(v) {
+    if (v === undefined || v === null || String(v).trim() === "") return DEFAULT_TARGET;
+    var n = parseFloat(String(v).replace(/lufs|db/ig, ""));
+    return isNaN(n) || n < -30 || n > -6 ? null : n;
+  }
   function run(params) {
+    var tg = targetOf(params.target);
+    if (tg === null) return Promise.resolve({ ok: false, error: "Target loudness \"" + params.target + "\" not understood (-30 to -6 LUFS, e.g. -14). Nothing was changed." });
+    TARGET = tg;
     var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = params.onlyListed ? [] : parseTracks(params.check, "A18, A19"), dir;
     // "Only the dialogue tracks listed" (Lee, 12 Dec 20:51): the mixed tracks are skipped, so
     // none of their one-track renders runs and nothing on them changes.
@@ -245,6 +257,7 @@ module.exports = function (api) {
 
   // Second button: marked clips whose Audio Gain has gone up since they were marked.
   function marked() {
+    TARGET = DEFAULT_TARGET;
     var t = tools(), dir = workDir(), todo = [], waiting = [], markers;
     range = null; say = api.status;
     return jsx({ action: "marked" }).then(function (m) {
