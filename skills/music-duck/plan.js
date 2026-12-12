@@ -4,7 +4,7 @@
  * plan({ regions: [{a, b, level}], music: [{key, start, end, gainDb}], ... }) works in
  * sequence seconds and total music level (clip gain + Volume, dB):
  * 1. Step function: every moment covered by a region sits at the deepest covering level
- *    (-18 under every dialogue track, Commentator / IV too since 12 Dec), else UP (-6). Neighbouring regions merge.
+ *    (FULL under every dialogue track: Commentator, IV and every other track alike), else UP (-6). Neighbouring regions merge.
  * 2. Gaps under GAP_FILL s between two ducked stretches stay down (at the shallower of the two).
  * 3. Ramps: each ducked stretch [a, b] at level L wants the music at UP until a - DOWN_RAMP,
  *    a straight line down to L at a, L until b + UP_DELAY, then a straight line back up to UP
@@ -17,8 +17,11 @@
  * 5. Each music clip: Volume dB = curve - its clip gain, keys at the corners inside the clip;
  *    a key on the clip's first or last frame only when the clip starts or ends mid-ramp; a
  *    clip whose value never changes gets one static value and no keys. */
-var UP = -6, FULL = -18, LIGHT = -11;
-var GAP_FILL = 3, DOWN_RAMP = 1.0, UP_RAMP = 1.5, UP_DELAY = 0.1;
+// Lee, 12 Dec 2026 (19:51): the music Volume reads -14 dB under dialogue, on top of the -6 dB
+// clip gain (-20 total); shorter ramps, 0.6 s each way (his own Ep 1 dips). The panel can pass
+// other values (skill.json settings).
+var UP = -6, DIP = -14, FULL = UP + DIP;
+var GAP_FILL = 3, DOWN_RAMP = 0.6, UP_RAMP = 0.6, UP_DELAY = 0.1;
 var STEP = 0.01, TOL = 0.05, SAME = 0.05;
 var VOL_MAX = 15, VOL_MIN = -96;
 
@@ -214,19 +217,15 @@ function trackSet(text) {
   });
   return any ? out : null;
 }
-// Commentator / interview tracks: name contains "Commentator" or the word "IV" (capitals, on its
-// own: "Orbea IV", "IV Tony"; not "Ivan" or "DIVE"). Reported only: since 12 Dec (Lee, after
-// Ep 2's KAOS interview on Commentator 1) they duck the full amount like every other track.
-function isLight(name) { return /commentator/i.test(name) || /(^|[^A-Za-z])IV([^A-Za-z]|$)/.test(name); }
 function isNat(name) { return /NAT/.test(String(name || "")); }
 
 // scan.tracks [{index, name, muted}] -> each track's role: music / dialogue / nat / null.
 function roles(tracks, musicText, dialogueText) {
   var mu = trackSet(musicText || "A1-A4") || {}, di = trackSet(dialogueText || "A5-A17") || {};
   return tracks.map(function (t) {
-    var r = { index: t.index, label: "A" + (t.index + 1), name: String(t.name || ""), muted: !!t.muted, role: null, light: false };
+    var r = { index: t.index, label: "A" + (t.index + 1), name: String(t.name || ""), muted: !!t.muted, role: null };
     if (mu[t.index]) r.role = "music";
-    else if (di[t.index]) { r.role = isNat(r.name) ? "nat" : "dialogue"; r.commentator = r.role === "dialogue" && isLight(r.name); }
+    else if (di[t.index]) r.role = isNat(r.name) ? "nat" : "dialogue";
     return r;
   });
 }
@@ -234,17 +233,17 @@ function roles(tracks, musicText, dialogueText) {
 // Regions from the scan: every enabled clip on an unmuted dialogue track (its whole length),
 // plus the NAT speech regions detect.py found ({clipKey: [[a, b], ...]}).
 function regionsFrom(scan, rl, natRegions, levels) {
-  levels = levels || { full: FULL, light: LIGHT };
+  levels = levels || { full: FULL };
   var byIndex = {}, out = [];
   rl.forEach(function (r) { byIndex[r.index] = r; });
   scan.clips.forEach(function (c) {
     var r = byIndex[c.track];
     if (!r || r.muted || c.disabled) return;
-    if (r.role === "dialogue") out.push({ a: c.start, b: c.end, level: r.light ? levels.light : levels.full, why: r.label + " " + c.name });
+    if (r.role === "dialogue") out.push({ a: c.start, b: c.end, level: levels.full, why: r.label + " " + c.name });
     else if (r.role === "nat") (natRegions[c.key] || []).forEach(function (g) { out.push({ a: g[0], b: g[1], level: levels.full, why: r.label + " NAT speech " + c.name }); });
   });
   return out;
 }
 
-module.exports = { plan: plan, overlaps: overlaps, crosses: crosses, edgeKeys: edgeKeys, BLEND: BLEND, trackSet: trackSet, isLight: isLight, isNat: isNat, roles: roles, regionsFrom: regionsFrom, steps: steps, fillGaps: fillGaps, envelope: envelope, corners: corners, thin: thin, valueAt: valueAt,
-  UP: UP, FULL: FULL, LIGHT: LIGHT, GAP_FILL: GAP_FILL, DOWN_RAMP: DOWN_RAMP, UP_RAMP: UP_RAMP, UP_DELAY: UP_DELAY };
+module.exports = { plan: plan, overlaps: overlaps, crosses: crosses, edgeKeys: edgeKeys, BLEND: BLEND, trackSet: trackSet, isNat: isNat, roles: roles, regionsFrom: regionsFrom, steps: steps, fillGaps: fillGaps, envelope: envelope, corners: corners, thin: thin, valueAt: valueAt,
+  UP: UP, DIP: DIP, FULL: FULL, GAP_FILL: GAP_FILL, DOWN_RAMP: DOWN_RAMP, UP_RAMP: UP_RAMP, UP_DELAY: UP_DELAY };

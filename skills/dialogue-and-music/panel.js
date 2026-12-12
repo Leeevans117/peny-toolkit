@@ -51,7 +51,7 @@ module.exports = function (api) {
       dlg = r;
       if (!r || !r.ok) throw new Error("Level dialogue stopped, so the music was not touched. " + (r && r.error ? r.error : ""));
       say("Dialogue levelled. Ducking music…");
-      return api.skillAction("music-duck", "run", { musicTracks: params.musicTracks, dialogueTracks: params.dialogueTracks, inOut: !!range, range: range,
+      return api.skillAction("music-duck", "run", { musicTracks: params.musicTracks, dialogueTracks: params.dialogueTracks, dipDb: params.dipDb, downRamp: params.downRamp, upRamp: params.upRamp, inOut: !!range, range: range,
         embedded: true, onStep: function (id) { task.step("duck-" + id); }, onStatus: function (t) { say(t); } });
     }).then(function (r) {
       duck = r;

@@ -25,17 +25,21 @@ test("gaps under 3 s stay down at the shallower level; 3 s and over come back up
   assert.deepEqual(st[1], { a: 2, b: 6, level: -11 });
   assert.deepEqual(st[2], { a: 9, b: 10, level: -18 }); // 6 -> 9 is 3 s: not filled
 });
-test("ramps: down over 1 s ending at speech, up over 1.5 s from 0.1 s after it", function () {
-  var r = P.plan({ regions: [{ a: 20, b: 25, level: -18 }], music: [{ key: "m", start: 0, end: 60, gainDb: -6 }] });
-  near(P.valueAt(r.curve, 18.9), -6); near(P.valueAt(r.curve, 19.5), -12, 0.1); near(P.valueAt(r.curve, 20), -18);
-  near(P.valueAt(r.curve, 25.1), -18); near(P.valueAt(r.curve, 25.85), -12, 0.1); near(P.valueAt(r.curve, 26.6), -6);
+test("ramps (Lee, 12 Dec 19:51): down over 0.6 s ending at speech, up over 0.6 s from 0.1 s after it; Volume -14 under dialogue", function () {
+  assert.equal(P.DIP, -14); assert.equal(P.FULL, -20); assert.equal(P.DOWN_RAMP, 0.6); assert.equal(P.UP_RAMP, 0.6);
+  var r = P.plan({ regions: [{ a: 20, b: 25, level: P.FULL }], music: [{ key: "m", start: 0, end: 60, gainDb: -6 }] });
+  near(P.valueAt(r.curve, 19.3), -6); near(P.valueAt(r.curve, 19.7), -13, 0.1); near(P.valueAt(r.curve, 20), -20);
+  near(P.valueAt(r.curve, 25.1), -20); near(P.valueAt(r.curve, 25.4), -13, 0.1); near(P.valueAt(r.curve, 25.7), -6);
   var k = r.clips[0].keys.map(function (x) { return [x.t, x.db]; });
-  // Volume = total - gain (-6): 0 dB up, -12 dB down; two keys per edge, none at the clip's
-  // edges (it starts and ends at the steady up level).
-  assert.ok(k.some(function (x) { return Math.abs(x[0] - 19) < 0.02 && x[1] === 0; }), JSON.stringify(k));
-  assert.ok(k.some(function (x) { return Math.abs(x[0] - 20) < 0.02 && x[1] === -12; }), JSON.stringify(k));
-  assert.ok(k.some(function (x) { return Math.abs(x[0] - 25.1) < 0.02 && x[1] === -12; }), JSON.stringify(k));
-  assert.ok(k.some(function (x) { return Math.abs(x[0] - 26.6) < 0.02 && x[1] === 0; }), JSON.stringify(k));
+  // Volume = total - gain (-6): 0 dB up, -14 dB down (what Lee reads on the rubber band); two
+  // keys per edge, none at the clip's edges (it starts and ends at the steady up level).
+  assert.ok(k.some(function (x) { return Math.abs(x[0] - 19.4) < 0.02 && x[1] === 0; }), JSON.stringify(k));
+  assert.ok(k.some(function (x) { return Math.abs(x[0] - 20) < 0.02 && x[1] === -14; }), JSON.stringify(k));
+  assert.ok(k.some(function (x) { return Math.abs(x[0] - 25.1) < 0.02 && x[1] === -14; }), JSON.stringify(k));
+  assert.ok(k.some(function (x) { return Math.abs(x[0] - 25.7) < 0.02 && x[1] === 0; }), JSON.stringify(k));
+  // Other settings are passed straight through (skill.json): 1 s down, 1.5 s up.
+  var r2 = P.plan({ regions: [{ a: 20, b: 25, level: P.FULL }], down: 1, upRamp: 1.5, music: [{ key: "m", start: 0, end: 60, gainDb: -6 }] });
+  assert.deepEqual(r2.clips[0].keys.map(function (x) { return [x.t, x.db]; }), [[19, 0], [20, -14], [25.1, -14], [26.6, 0]]);
   assert.equal(k.length, 4);
 });
 test("a lighter duck inside a deeper one never pulls the music up; ramps never fight", function () {
@@ -73,26 +77,29 @@ test("keys: two per dip edge, none in holds, edge keys only when a clip starts o
   assert.equal(c.static, 0); assert.equal(c.keys.length, 0); // nothing under clip c
 });
 test("a clip that starts mid-ramp gets one key on its first frame, with the ramp's value there", function () {
-  var r = P.plan({ regions: [{ a: 20, b: 25, level: -18 }], music: [{ key: "m", start: 19.5, end: 40, gainDb: -6 }] });
+  var r = P.plan({ regions: [{ a: 20, b: 25, level: P.FULL }], music: [{ key: "m", start: 19.7, end: 40, gainDb: -6 }] });
   var k = r.clips[0].keys.map(function (x) { return [x.t, x.db]; });
-  assert.deepEqual(k[0], [19.5, -6]);
+  assert.deepEqual(k[0], [19.7, -7]);
   assert.equal(k.length, 4, JSON.stringify(k)); // edge key, bottom of the down ramp, two up-ramp keys
 });
-test("track roles: NAT found by name wherever it is; Commentator / IV duck the full amount like the rest", function () {
+test("track roles: NAT found by name wherever it is; Commentator / IV exactly like every other dialogue track", function () {
   var rl = P.roles([{ index: 0, name: "Audio 1" }, { index: 4, name: "Commentator 1" }, { index: 9, name: "Tahnee 1 (Home) " }, { index: 14, name: "Orbea IV " },
     { index: 15, name: "Dialogue" }, { index: 16, name: "NAT + Dialogue" }, { index: 17, name: "Audio 9" }], "A1-A4", "A5-A17");
-  assert.deepEqual(rl.map(function (r) { return r.role + (r.light ? "/light" : ""); }), ["music", "dialogue", "dialogue", "dialogue", "dialogue", "nat", "null"]);
-  assert.deepEqual(rl.map(function (r) { return !!r.commentator; }), [false, true, false, true, false, false, false]);
+  assert.deepEqual(rl.map(function (r) { return String(r.role); }), ["music", "dialogue", "dialogue", "dialogue", "dialogue", "nat", "null"]);
+  // No special case left: a Commentator, IV and plain dialogue track give the same role record.
+  assert.deepEqual(Object.keys(rl[1]).sort(), Object.keys(rl[2]).sort());
+  assert.equal(P.isLight, undefined); assert.equal(P.LIGHT, undefined);
+  var same = P.regionsFrom({ clips: [{ track: 4, start: 1, end: 2, name: "c" }, { track: 9, start: 3, end: 4, name: "t" }, { track: 14, start: 5, end: 6, name: "o" }, { track: 15, start: 7, end: 8, name: "d" }] }, rl, {});
+  assert.deepEqual(same.map(function (x) { return x.level; }), [P.FULL, P.FULL, P.FULL, P.FULL]);
   // Ep 2 regression (12 Dec): KAOS EOY IV on A5 "Commentator 1" got -11 and the music sounded up.
   var g = P.regionsFrom({ clips: [{ track: 4, start: 168.88, end: 174.28, name: "KAOS EOY IV", key: "k" }] }, rl, {});
   assert.deepEqual(g.map(function (x) { return x.level; }), [P.FULL]);
-  assert.equal(P.isLight("Ivan"), false); assert.equal(P.isLight("DIVE cam"), false); assert.equal(P.isLight("IV Tony"), true);
 });
 test("regions: muted dialogue tracks and disabled clips are left out", function () {
   var scan = { clips: [{ track: 4, start: 1, end: 2, name: "a" }, { track: 5, start: 3, end: 4, name: "b" }, { track: 4, start: 5, end: 6, name: "c", disabled: true }, { track: 16, key: "16:1", start: 8, end: 12, name: "nat" }] };
   var rl = P.roles([{ index: 4, name: "Tony" }, { index: 5, name: "Chris", muted: true }, { index: 16, name: "NAT" }]);
   var r = P.regionsFrom(scan, rl, { "16:1": [[9, 10]] });
-  assert.deepEqual(r.map(function (x) { return [x.a, x.b, x.level]; }), [[1, 2, -18], [9, 10, -18]]);
+  assert.deepEqual(r.map(function (x) { return [x.a, x.b, x.level]; }), [[1, 2, -20], [9, 10, -20]]);
 });
 
 // Lee's screenshot (12 Dec, the eased version): keys strung along a flat hold. A hold that runs
@@ -102,9 +109,9 @@ test("Lee's 12 Dec screenshot: a hold across several dialogue clips, NAT gaps an
     { a: 24.2, b: 25, level: -18 }, { a: 26.1, b: 27, level: -18 }, { a: 28, b: 31, level: -18 }, // NAT speech with short gaps
     { a: 29, b: 40, level: -18 }];
   var r = P.plan({ regions: regions, music: [{ key: "a", start: 0, end: 30, gainDb: -6 }, { key: "b", start: 30, end: 60, gainDb: -6 }] });
-  // One dip: down 9-10, hold 10-40.1, up 40.1-41.6. Clip a: 2 keys (the down ramp). Clip b: 2 keys (the up ramp).
-  assert.deepEqual(r.clips[0].keys.map(function (k) { return [k.t, k.db]; }), [[9, 0], [10, -12]]);
-  assert.deepEqual(r.clips[1].keys.map(function (k) { return [k.t, k.db]; }), [[40.1, -12], [41.6, 0]]);
+  // One dip: down 9.4-10, hold 10-40.1, up 40.1-40.7. Clip a: 2 keys (the down ramp). Clip b: 2 keys (the up ramp).
+  assert.deepEqual(r.clips[0].keys.map(function (k) { return [k.t, k.db]; }), [[9.4, 0], [10, -12]]);
+  assert.deepEqual(r.clips[1].keys.map(function (k) { return [k.t, k.db]; }), [[40.1, -12], [40.7, 0]]);
   // No key anywhere whose neighbours both hold its value (no key in a hold, no duplicates).
   r.clips.forEach(function (c) {
     for (var i = 1; i + 1 < c.keys.length; i++) assert.ok(!(c.keys[i - 1].db === c.keys[i].db && c.keys[i + 1].db === c.keys[i].db), JSON.stringify(c.keys));
@@ -198,19 +205,20 @@ test("end to end: copy made, original untouched, music keyed on the copy, QE gai
   var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
   var hiss = rep.nat.clips.filter(function (c) { return /^16:/.test(c.id) && c.regions.length && c.regions[0][0] >= 59; });
   assert.equal(hiss.length, 0, JSON.stringify(rep.nat.clips));
-  // Regions: commentator 5-9 at -18 (full, Lee 12 Dec), NAT speech ~20-21.4 at -18, Tony 50-55 at -18; muted Chris left out.
+  // Regions: commentator 5-9, NAT speech ~20-21.4 and Tony 50-55 all at -20 total (Volume -14 on -6 gain); muted Chris left out.
   var levels = rep.stretches.map(function (s) { return s.level; });
-  assert.deepEqual(levels, [-18, -18, -18]);
+  assert.deepEqual(levels, [-20, -20, -20]);
   assert.ok(!rep.regions.some(function (x) { return /chris/.test(x.why); }));
-  // The copy's music-a (gain -10): Volume keys = total + 10, i.e. +4 up, -8 under the commentator and NAT alike.
+  // The copy's music-a (gain -10, the QE write ignored): Volume keys = total + 10, i.e. +4 up, -10 under the commentator and NAT alike.
   var ca = copy.audioTracks[0].clips[0]._level, vals = ca._keys.map(function (k) { return Math.round((20 * Math.log10(k.v) + 15) * 100) / 100; });
   assert.equal(ca._tv, true);
-  assert.equal(vals[0], 4); assert.ok(vals.indexOf(-1) < 0, String(vals)); assert.ok(vals.indexOf(-8) >= 0, String(vals)); assert.equal(vals[vals.length - 1], 4);
+  assert.equal(vals[0], 4); assert.ok(vals.indexOf(-1) < 0, String(vals)); assert.ok(vals.indexOf(-10) >= 0, String(vals)); assert.equal(vals[vals.length - 1], 4);
   // music-b's old keys are gone; its new ones are relative to its in point (0) and start (40).
   var cb = copy.audioTracks[0].clips[1]._level;
   assert.ok(!cb._keys.some(function (k) { return k.v === 0.1 || k.v === 0.02; }), JSON.stringify(cb._keys));
   assert.ok(h.P.mutations.indexOf("timeVarying music-b.wav false") >= 0);
   console.log("summary: " + r.summary);
+  assert.match(r.summary, /under dialogue the music Volume dips to -14 dB \(-20 dB in total; on clips whose gain could not be set Volume carries the difference, so they reach -20 dB too\) with 0\.6 s \/ 0\.6 s fades/);
   assert.ok(cb._keys.some(function (k) { return Math.abs(k.t - (50 - 40)) < 0.02; }), JSON.stringify(cb._keys)); // ducked by Tony at 50 s
   // Progress bar ran through every step and finished.
   var last = p.progress[p.progress.length - 1];
@@ -230,7 +238,7 @@ test("end to end: when QE does take the gain write, clips go to -6 dB and Volume
   assert.equal(copy.audioTracks[0].clips[0]._gain, -6);
   assert.equal(r.details.gainPaths.gain, 2);
   var vals = copy.audioTracks[0].clips[0]._level._keys.map(function (k) { return Math.round((20 * Math.log10(k.v) + 15) * 100) / 100; });
-  assert.equal(vals[0], 0); assert.ok(vals.indexOf(-5) < 0, String(vals)); assert.ok(vals.indexOf(-12) >= 0, String(vals));
+  assert.equal(vals[0], 0); assert.ok(vals.indexOf(-5) < 0, String(vals)); assert.ok(vals.indexOf(-14) >= 0, String(vals));
   assert.equal(h.P.main.audioTracks[0].clips[0]._gain, -10);
 });
 
@@ -265,8 +273,8 @@ test("end to end, In to Out only: nothing outside In-Out changes; edges hold the
   assert.deepEqual(a._keys[0], { t: 1, v: 0.1 });
   for (var x = 0; x <= 5; x += 0.25) near(a.getValueAtTime({ seconds: x }), x <= 1 ? 0.1 : oldAt(x), 1e-9, "crossIn media " + x);
   assert.ok(!a._keys.some(function (k) { return Math.abs(k.t - 10) < 1e-6 && k.v === 0.05; }), "Lee's key inside the range replaced");
-  // ... and inside, the dip under Tony 22-26 (Volume -12 dB with gain -6: total -18).
-  near(dbOf(a.getValueAtTime({ seconds: 24 - 15 })), -12, 0.01);
+  // ... and inside, the dip under Tony 22-26 (Volume -14 dB with gain -6: total -20).
+  near(dbOf(a.getValueAtTime({ seconds: 24 - 15 })), -14, 0.01);
   // Crossing In keeps its gain (nothing outside may move); only the inside clip had a gain write tried.
   assert.deepEqual(h.P.mutations.filter(function (m) { return /^staticClipGain/.test(m); }), ["staticClipGain m-inside.wav -6"]);
   // Crossing Out (static +2 dB): from Out on still +2 dB, and a key on Out holds it.
@@ -275,9 +283,9 @@ test("end to end, In to Out only: nothing outside In-Out changes; edges hold the
   for (var y = 10; y <= 20; y += 0.5) near(dbOf(o.getValueAtTime({ seconds: y })), 2, 0.001, "crossOut media " + y);
   assert.ok(o._keys.some(function (k) { return Math.abs(k.t - 10) < 1e-6; }));
   // d-after (62-66) is outside: its down ramp (61-62) is past Out, so it does not touch the copy.
-  // Inside clip: dip under Tony 40-45 (Volume -8 dB: gain stays -10 in the fake).
+  // Inside clip: dip under Tony 40-45 (Volume -10 dB: gain stays -10 in the fake, total -20).
   var vals = cl[2]._level._keys.map(function (k) { return dbOf(k.v); });
-  assert.ok(vals.indexOf(-8) >= 0, String(vals));
+  assert.ok(vals.indexOf(-10) >= 0, String(vals));
   assert.match(r.summary, /between In 0:00:20\.0 and Out 0:01:00\.0/);
   // Original untouched.
   assert.equal(h.P.main.audioTracks[0].clips[3]._level._tv, false);
@@ -293,6 +301,17 @@ test("In to Out only with no In or Out marked: stops before changing anything", 
   assert.match(r.error, /no In or Out point is marked/);
   assert.ok(!h.P.mutations.some(function (m) { return /^clone/.test(m); }), "no copy made");
   assert.ok(!h.P.mutations.some(function (m) { return /setValue|addKey|removeKey|staticClipGain|timeVarying/.test(m); }), h.P.mutations.join(", "));
+});
+
+test("a setting it cannot read stops before anything changes", async function () {
+  var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "music duck "));
+  var h = F.load({ name: "Ep 1", layout: [{ name: "Audio 1", clips: [{ name: "m.wav", start: 0, end: 5 }] }] });
+  var p = panelWith(h, tmp);
+  var r = await p.mod.actions.run({ dipDb: "loud" });
+  assert.equal(r.ok, false); assert.match(r.error, /Music under dialogue "loud" not understood/);
+  var r2 = await p.mod.actions.run({ upRamp: "9" });
+  assert.equal(r2.ok, false); assert.match(r2.error, /Fade up "9" not understood/);
+  assert.deepEqual(h.P.mutations, []);
 });
 
 test("stops without changes when the copy is not active", async function () {
