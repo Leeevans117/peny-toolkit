@@ -51,8 +51,13 @@ CLIP_DEADBAND = 1.0       # dB: a clip this close to TARGET is not moved (the pa
 # keyframes"): rides were up to +9/-6 dB a phrase plus loud-word dips, so clips swung 10-15 dB. Now a
 # phrase moves only when it is 3 dB or more off the clip, by 4 dB at most either way (loud words
 # included: past that the whole clip comes down), with half-second ramps.
-RAISE_MAX, CUT_MAX, DEADBAND, STEP = 4.0, 4.0, 3.0, 2.0
+RAISE_MAX, CUT_MAX, DEADBAND, STEP = 3.0, 3.0, 3.0, 2.0
 LONG_PAUSE, RAMP, EDGE = 1.0, 0.5, 0.25
+# Lee, 22:57 ("room tone will jump way up and make a pumping sound"): the level now HOLDS through
+# every pause (a raise used to drop back to 0 in pauses of 1 s or more and come back up: the room
+# tone dipped and jumped). Next phrase at most STEP_MAX dB from the last, and a change never faster
+# than RATE dB a second. PUMP_DB: room tone moved by more than this from pause to pause = flagged.
+STEP_MAX, RATE, PUMP_DB = 3.0, 3.0, 3.0
 RIDE_MIN = 4.0            # s: shorter clips get one level
 
 def momentary(wav, ffmpeg='ffmpeg'):
@@ -160,11 +165,14 @@ def ride(ms, base_gain, lim=True):
         if (r[1]-r[0])*HOP<MIN_PHRASE and len(out)>1:
             nb=out[i-1] if i>0 else out[i+1]
             r[2]=min(r[2],nb[2])
-    # Neighbours within STEP dB, not split by a long pause, share one value (time-weighted).
+    # No step between neighbours over STEP_MAX (both ways, so the line stays smooth).
+    for i in range(1,len(out)): out[i][2]=max(out[i-1][2]-STEP_MAX,min(out[i-1][2]+STEP_MAX,out[i][2]))
+    for i in range(len(out)-2,-1,-1): out[i][2]=max(out[i+1][2]-STEP_MAX,min(out[i+1][2]+STEP_MAX,out[i][2]))
+    # Neighbours within STEP dB share one value (time-weighted), pauses or not.
     merged=[]
     for r in out:
         q=merged[-1] if merged else None
-        if q and abs(q[2]-r[2])<STEP and (r[0]-q[1])*HOP<LONG_PAUSE:
+        if q and abs(q[2]-r[2])<STEP:
             w0,w1=q[1]-q[0],r[1]-r[0]
             merged[-1]=[q[0],r[1],(q[2]*w0+r[2]*w1)/(w0+w1)]
         else: merged.append(list(r))
@@ -180,20 +188,15 @@ def over(ms, segs, base_gain, lim=True):
 
 def keys_for(segs, dur, base):
     """Phrase offsets -> [[seconds into clip, Volume dB]]: straight lines, keys only where the
-    level changes. A raise never sits on a pause of LONG_PAUSE s or more; ramps sit in pauses."""
+    level changes. The level holds from the clip's start to its first phrase, through every pause
+    and to the clip's end (room tone never pumps); each change is a ramp of at least RAMP s and
+    no faster than RATE dB/s, centred on the pause between the two phrases."""
     if not segs or all(abs(o)<0.05 for _,_,o in segs): return []
-    pts=[]
-    t0,o0=segs[0][0]*HOP,segs[0][2]
-    if t0>=LONG_PAUSE and o0>0: pts+=[(0.0,0.0),(t0-RAMP,0.0),(t0,o0)]
-    else: pts.append((0.0,o0))
+    pts=[(0.0,segs[0][2])]
     for (a0,a1,oa),(b0,b1,ob) in zip(segs,segs[1:]):
-        e,s_=a1*HOP,b0*HOP; gap=s_-e
-        if gap>=LONG_PAUSE and max(oa,ob)>0:
-            rest=min(oa,ob,0.0); pts+=[(e,oa),(e+RAMP,rest),(s_-RAMP,rest),(s_,ob)]
-        elif abs(oa-ob)>=0.05:
-            mid=(e+s_)/2; pts+=[(mid-RAMP/2,oa),(mid+RAMP/2,ob)]
-    e,ol=segs[-1][1]*HOP,segs[-1][2]
-    if ol>0 and dur-e>=LONG_PAUSE: pts+=[(e,ol),(e+RAMP,0.0)]
+        if abs(oa-ob)<0.05: continue
+        e,s_=a1*HOP,b0*HOP; mid=(e+s_)/2; half=max(RAMP,abs(ob-oa)/RATE)/2
+        pts+=[(mid-half,oa),(mid+half,ob)]
     pts=[(round(min(max(t,0.0),max(0.0,dur-0.04)),2),round(v,1)) for t,v in pts]
     clean=[]
     for p in pts:
@@ -260,19 +263,41 @@ def plan(wav, clips, ffmpeg='ffmpeg'):
         pk=ms['peak']
         proj=max([float(pk[k0:k1].max())+got+o for k0,k1,o in segs]+([float(pk.max())+got] if not segs else []))
         if LIMIT and lim and proj>PEAK_MAX+0.05: r['limit']=True; r['limitBy']=round(proj-PEAK_MAX,1)
+        r['pauses']=pauses(ms)
         r.update(action='set',loudness=round(Ls,1),peak=round(float(ms['peak'].max()),1),want=round(want,2),
                  delta=dv,boost=boost,keys=keys,phrases=len(segs))
         if short>0: r['short_by']=short
         out.append(r)
     return out
 
+def pauses(ms):
+    """Room tone: [[k0, k1, mean momentary LUFS]] for each pause of 0.4 s or more inside the clip
+    (not its head or tail), from frames away from the speech."""
+    sp,mf=ms['speech'],ms['m']; out=[]; idx=np.flatnonzero(sp)
+    if len(idx)<2: return out
+    quiet=~sp; quiet[:idx[0]]=False; quiet[idx[-1]+1:]=False
+    for k0,k1 in runs(quiet,0.0,0.4):
+        a,b=k0+1,k1-1                       # a frame in from the words either side
+        if b-a>=2 and (mf[a:b]>QUIET).all(): out.append([int(a),int(b),round(emean(mf[a:b]),1)])
+    return out
+
+def pump(before, ms):
+    """How far the room tone moved in each pause, against the same pause before levelling:
+    (largest - smallest change) dB across the clip's pauses; 0 with fewer than two pauses."""
+    mf=ms['m']; d=[]
+    for a,b,L in before or []:
+        if b<=len(mf) and (mf[a:b]>QUIET).all(): d.append(emean(mf[a:b])-L)
+    return round(max(d)-min(d),1) if len(d)>=2 else 0.0
+
 def check(wav, clips, ffmpeg='ffmpeg'):
-    """After applying: each clip's speech loudness and peak (dBFS) in the new render."""
+    """After applying: each clip's speech loudness and peak (dBFS) in the new render, and pump:
+    how unevenly its room tone moved from pause to pause (dB)."""
     t,m=momentary(wav,ffmpeg); out=[]
     for c in clips:
         ms=measure(wav,t,m,c['a'],c['b'],ffmpeg); sp=ms['speech']
         L=emean(ms['m'][sp]) if sp.sum()*HOP>=0.5 else None
-        out.append(dict(c,loudness=None if L is None else round(L,1),peak=None if ms['silent'] else round(float(ms['peak'][sp].max() if sp.any() else ms['peak'].max()),1)))
+        out.append(dict(c,loudness=None if L is None else round(L,1),peak=None if ms['silent'] else round(float(ms['peak'][sp].max() if sp.any() else ms['peak'].max()),1),
+                        pump=pump(c.get('pauses'),ms)))
     return out
 
 if __name__=='__main__':
