@@ -37,7 +37,7 @@ sys.path.insert(0, HERE)
 TARGET, MAXV = -20.0, 15.0     # speech loudness (LUFS, momentary, speech frames only)
 BOOST_MAX = 24.0          # most our Amplify adds (its slider goes to about +48 dB)
 PEAK_MAX = -1.0           # clipping guard only: a phrase whose peak would pass this comes down (that phrase only)
-LIMIT, LIMIT_MAX = False, 6.0   # with LIMIT: peaks may plan up to PEAK_MAX + LIMIT_MAX; a Hard Limiter at PEAK_MAX catches them
+LIMIT, LIMIT_MAX = False, 9.0   # with LIMIT: peaks may plan up to PEAK_MAX + LIMIT_MAX; a Hard Limiter at PEAK_MAX catches them
 def ceiling(lim=True): return PEAK_MAX + (LIMIT_MAX if LIMIT and lim else 0.0)
 SR, HOP = 16000, 0.1
 FLOOR_PCT, FLOOR_UP, FLOOR_BELOW = 10, 6.0, 12.0
@@ -265,6 +265,7 @@ if __name__=='__main__':
     # "Dialogue peaks up to" box (combined button, 14 Dec 2026).
     if j.get('peakMax') is not None: PEAK_MAX=float(j['peakMax'])
     if j.get('limit'): LIMIT=True
+    if j.get('limitMax') is not None: LIMIT_MAX=float(j['limitMax'])
     if j['mode']=='plan': out=plan(j['wav'],j['clips'],ff)
     elif j['mode']=='speech':
         import speech

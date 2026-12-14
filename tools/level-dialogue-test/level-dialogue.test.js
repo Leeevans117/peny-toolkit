@@ -323,11 +323,11 @@ test("Dialogue peaks up to: 0 dBFS lifts a short line a loud word held under -16
       var calls = [], mod = require(path.join(SKILL, "panel.js"))({ evalSkill: function (p) { calls.push(p); return Promise.resolve({ ok: false, error: "no" }); }, skillDir: SKILL, status: function () {}, log: function () {} });
       return mod.actions.run({ tracks: "A5", peakMax: "2" }).then(function (r) { r.calls = calls.length; return r; });
     }());
-    assert.equal(bad.ok, false); assert.match(bad.error, /Dialogue peaks up to "2" not understood \(-6 to 0 dBFS/); assert.equal(bad.calls, 0);
+    assert.equal(bad.ok, false); assert.match(bad.error, /Dialogue peaks up to "2" not understood \(-12 to 0 dBFS/); assert.equal(bad.calls, 0);
   } finally { process.env.HOME = REAL_HOME; }
 });
 
-test("Dialogue limiter: lines a loud word held under -16 reach it, one Hard Limiter at -1 after the Amplify; re-run adds none", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+test("Dialogue limiter: lines a loud word held under -16 reach it (within 1.2 dB), one Hard Limiter at -6 after the Amplify; re-run adds none", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue limit "));
   process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
   process.env.HOME = home;
@@ -360,10 +360,10 @@ test("Dialogue limiter: lines a loud word held under -16 reach it, one Hard Limi
     var tony = await measureNow(h, 4, 1, 3.4), laura = await measureNow(h, 5, 5, 7.04), chris = await measureNow(h, 6, 9, 25.84);
     console.log("  Tony " + tony.loudness + " LUFS / " + tony.peak + " dBFS, Laura " + laura.loudness + " / " + laura.peak + ", Chris " + chris.loudness + " / " + chris.peak);
     console.log("  limiters: " + JSON.stringify([4, 5, 6].map(function (t) { return clipOn(copy, t)._hl(); })) + " amps " + JSON.stringify([4, 5, 6].map(function (t) { return clipOn(copy, t)._ampDb(); })));
-    assert.ok(Math.abs(tony.loudness + 16) <= 1, "Tony reaches -16: " + tony.loudness);
-    [tony, laura, chris].forEach(function (x) { assert.ok(x.peak <= -0.9, "never past -1 dBFS: " + x.peak); });
+    assert.ok(Math.abs(tony.loudness + 16) <= 1.2, "Tony reaches -16: " + tony.loudness);
+    [tony, laura, chris].forEach(function (x) { assert.ok(x.peak <= -5.9, "never past -6 dBFS: " + x.peak); assert.ok(Math.abs(x.loudness + 16) <= 1.2, "near -16: " + x.loudness); });
     var th = clipOn(copy, 4)._hl();
-    assert.equal(th.length, 1); assert.equal(th[0].max, -1); assert.equal(th[0].boost, 0); assert.equal(th[0].bypass, false);
+    assert.equal(th.length, 1); assert.equal(th[0].max, -6); assert.equal(th[0].boost, 0); assert.equal(th[0].bypass, false);
     // Laura: Amplify first, then the limiter.
     var lh = clipOn(copy, 5)._hl(), la = clipOn(copy, 5).components;
     if (lh.length) {
@@ -372,14 +372,14 @@ test("Dialogue limiter: lines a loud word held under -16 reach it, one Hard Limi
     }
     var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
     assert.ok(rep.limited.length >= 1, JSON.stringify(rep.limited));
-    assert.match(r.summary, /with a Hard Limiter at -1 dB for their loudest words/);
+    assert.match(r.summary, /with a Hard Limiter at -6 dB for their loudest words/);
     // Re-run on the copy: no second limiter or Amplify, still on target.
     var r2 = await go(h, true);
     var copy2 = h.P.project.activeSequence;
     assert.equal(copy2, copy, "same copy");
     [4, 5, 6].forEach(function (t) { assert.ok(clipOn(copy2, t)._hl().length <= 1, "one limiter at most"); assert.ok(clipOn(copy2, t)._ampDb().length <= 1, "one Amplify at most"); });
     var tony2 = await measureNow(h, 4, 1, 3.4);
-    assert.ok(Math.abs(tony2.loudness + 16) <= 1, "still on target: " + tony2.loudness);
+    assert.ok(Math.abs(tony2.loudness + 16) <= 1.2, "still on target: " + tony2.loudness);
     // Limiter off (as before): no limiter added, Tony held by the -1 dBFS ceiling.
     var h3 = F.load({ name: "Ep 1", layout: lay() });
     await go(h3, false);

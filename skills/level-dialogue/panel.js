@@ -64,7 +64,9 @@ var DEFAULT_PEAK = -1, PEAK_MAX = DEFAULT_PEAK;
 // Dialogue limiter (Lee, 14 Dec 2026, "go for it"): with LIMIT on, a line is levelled to TARGET even
 // when a loud word would pass PEAK_MAX, by up to LIMIT_MAX dB (as analyse.py), and that clip gets one
 // Hard Limiter of ours at PEAK_MAX. byId clips with lim set have it (their renders are after it).
-var LIMIT = false, LIMIT_MAX = 6;
+// Lee, 14 Dec 2026 18:09: "sit them at -6db": with the limiter on, the ceiling (its Maximum
+// Amplitude) is LIMIT_PEAK unless "Dialogue peaks up to" says otherwise.
+var LIMIT = false, LIMIT_MAX = 9, LIMIT_PEAK = -6;
 function ceilingOf(c) { return PEAK_MAX + (LIMIT && c && c.lim ? LIMIT_MAX : 0); }
 function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > ceilingOf(c) - 0.6); }
 function fixBy(c) { return Math.min(TARGET - c.loudness, ceilingOf(c) - c.peak); }
@@ -144,7 +146,7 @@ module.exports = function (api) {
       });
       // The render of In to Out starts at In: clip times move by In and back.
       var off = range ? range.a : 0;
-      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, target: TARGET, peakMax: PEAK_MAX, limit: LIMIT, clips: clips.map(function (c) {
+      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, target: TARGET, peakMax: PEAK_MAX, limit: LIMIT, limitMax: LIMIT_MAX, clips: clips.map(function (c) {
         var x = {}; for (var k in c) if (c.hasOwnProperty(k)) x[k] = c[k];
         x.a = c.a - off; x.b = c.b - off;
         if (c.hlIndex >= 0) x.noNewBoost = true;
@@ -287,15 +289,15 @@ module.exports = function (api) {
     return isNaN(n) || n < -30 || n > -6 ? null : n;
   }
   // "Dialogue peaks up to" (combined button): blank means DEFAULT_PEAK; else -6 to +6 dBFS.
-  function peakOf(v) {
-    if (v === undefined || v === null || String(v).trim() === "") return DEFAULT_PEAK;
+  function peakOf(v, limit) {
+    if (v === undefined || v === null || String(v).trim() === "") return limit ? LIMIT_PEAK : DEFAULT_PEAK;
     var n = parseFloat(String(v).replace(/dbfs|db/ig, ""));
-    return isNaN(n) || n < -6 || n > 0 ? null : n;
+    return isNaN(n) || n < -12 || n > 0 ? null : n;
   }
   function run(params) {
-    var tg = targetOf(params.target), pk = peakOf(params.peakMax);
+    var tg = targetOf(params.target), pk = peakOf(params.peakMax, params.limit === true);
     if (tg === null) return Promise.resolve({ ok: false, error: "Target loudness \"" + params.target + "\" not understood (-30 to -6 LUFS, e.g. -16). Nothing was changed." });
-    if (pk === null) return Promise.resolve({ ok: false, error: "Dialogue peaks up to \"" + params.peakMax + "\" not understood (-6 to 0 dBFS, e.g. 0). Nothing was changed." });
+    if (pk === null) return Promise.resolve({ ok: false, error: "Dialogue peaks up to \"" + params.peakMax + "\" not understood (-12 to 0 dBFS, e.g. -6). Nothing was changed." });
     TARGET = tg; PEAK_MAX = pk; LIMIT = params.limit === true;
     useAme = params.ame !== false; lock = null; renderLog = [];
     var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = params.onlyListed ? [] : parseTracks(params.check, "A18, A19"), dir;
