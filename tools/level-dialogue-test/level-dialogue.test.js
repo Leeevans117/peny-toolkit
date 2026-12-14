@@ -166,6 +166,18 @@ test("lines cut together at different levels: all within 1 dB of -20, no cut jum
       if (ks.length) assert.ok(Math.max.apply(null, ks) - Math.min.apply(null, ks) <= 8.05, "line " + q + " keys swing " + JSON.stringify(ks));
     }
     assert.deepEqual(rep.outside, []);
+    // Lee, 22:57 ("room tone will jump way up and make a pumping sound"): keys hold through pauses,
+    // move at most 3 dB at a time and no faster than 3 dB/s; no clip's room tone pumps over 3 dB.
+    for (var z = 0; z < tr.numItems; z++) {
+      var kk = tr[z]._level._keys.map(function (x) { return [x.t, db(x.v)]; });
+      for (var y = 1; y < kk.length; y++) {
+        var dv = Math.abs(kk[y][1] - kk[y - 1][1]), dt = kk[y][0] - kk[y - 1][0];
+        assert.ok(dv <= 3.05, "line " + z + " step " + dv + " dB " + JSON.stringify(kk));
+        if (dv > 0.05) assert.ok(dv / dt <= 3.1, "line " + z + " ramp " + (dv / dt).toFixed(1) + " dB/s " + JSON.stringify(kk));
+      }
+    }
+    assert.deepEqual((rep.pumping || []).map(function (c) { return c.a + " " + c.pump; }), []);
+    console.log("pump per line: " + JSON.stringify(rep.levelled.map(function (c) { return [c.a, (c.keys || []).length]; })));
   } finally { process.env.HOME = REAL_HOME; }
 });
 
@@ -575,4 +587,13 @@ test("premiere.jsx stays ExtendScript-safe (ES3)", function () {
   });
   assert.deepEqual(bad, []);
   new (require("vm").Script)(fs.readFileSync(path.join(SKILL, "premiere.jsx"), "utf-8"));
+});
+
+test("pump check: room tone lifted 6 dB in one pause only is caught; an even lift is not", function () {
+  var py = "import sys; sys.path.insert(0, sys.argv[1]); import numpy as np, analyse as A\n" +
+    "sp=np.zeros(60,bool); sp[0:10]=True; sp[20:30]=True; sp[40:60]=True\n" +
+    "m=np.full(60,-20.0); m[~sp]=-50.0; P=A.pauses(dict(speech=sp,m=m)); m2=m.copy(); m2[30:40]+=6\n" +
+    "print(len(P), A.pump(P,dict(speech=sp,m=m+4)), A.pump(P,dict(speech=sp,m=m2)))";
+  var out = cp.execFileSync("python3", ["-c", py, SKILL]).toString().trim().split(" ").map(Number);
+  assert.deepEqual(out, [2, 0, 6]);
 });

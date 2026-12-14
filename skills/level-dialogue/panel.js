@@ -71,6 +71,7 @@ var DEFAULT_PEAK = -1, PEAK_MAX = DEFAULT_PEAK;
 // over their speech could not reach -14 under -1 dBFS and dropped 3-6 dB at cuts. The limiter is on
 // by default again (checkbox gentleLimit), at -1 dBFS and taking 4 dB at most (the -6 run took ~9).
 var LIMIT = false, LIMIT_MAX = 4, LIMIT_PEAK = -1;
+var PUMP_DB = 3; // as analyse.py: room tone moving more than this between a clip's pauses is marked
 function limitOn(params) { return params.gentleLimit !== undefined ? params.gentleLimit === true : params.limit === true; }
 function ceilingOf(c) { return PEAK_MAX + (LIMIT && c && c.lim ? LIMIT_MAX : 0); }
 function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > ceilingOf(c) - 0.6); }
@@ -263,7 +264,9 @@ module.exports = function (api) {
     }).then(function (got) { return pass(t, dir, name, tracks, plan, got, 1, {}); }).then(function (got) {
       got.forEach(function (c) { var s = byId[c.track + ":" + c.id]; if (s) c.lim = s.lim; });
       left = got.filter(outside);
-      return { plan: plan, outside: left, clipping: got.filter(function (c) { return c.peak !== null && c.peak > PEAK_MAX + 0.1; }) };
+      return { plan: plan, outside: left, clipping: got.filter(function (c) { return c.peak !== null && c.peak > PEAK_MAX + 0.1; }),
+        // Room tone moved unevenly from pause to pause (analyse.py pump, dB): a pumping sound.
+        pumping: got.filter(function (c) { return c.pump > PUMP_DB; }) };
     });
   }
   // Speech loudness off by more than 1 dB in the render (boost, pan, overlaps): the whole clip
@@ -341,6 +344,7 @@ module.exports = function (api) {
       }));
       report.outside = report.outside.concat(r.outside);
       report.clipping = report.clipping.concat(r.clipping || []);
+      report.pumping = (report.pumping || []).concat(r.pumping || []);
       // No speech found in the clip: left as it was, marked for a listen.
       r.plan.filter(function (c) { return c.action === "nospeech"; }).forEach(function (c) { report.noSpeech.push(c); checks.push(c); });
     }
@@ -385,14 +389,15 @@ module.exports = function (api) {
     }).then(function () {
       var add = report.needGain.map(function (c) {
         return { t: c.a, kind: "needs gain", note: note(c, "boosted +" + BOOST_MAX + " dB and still too quiet; raise Audio Gain by about " + Math.ceil(c.short_by + 3) + " dB") };
-      }).concat(checks.map(function (c) { return { t: c.a, kind: "check", note: note(c, c.action === "nospeech" ? "no clear speech found; left as it was" : "might be speech; not levelled") }; }));
+      }).concat(checks.map(function (c) { return { t: c.a, kind: "check", note: note(c, c.action === "nospeech" ? "no clear speech found; left as it was" : "might be speech; not levelled") }; }))
+        .concat((report.pumping || []).map(function (c) { return { t: c.a, kind: "check", note: note(c, "room tone moves " + c.pump + " dB between pauses; listen for pumping") }; }));
       return jsx({ action: "markers", remove: ["needs gain", "check"], add: add, within: range ? [range.a, range.b] : null });
     }).then(function () {
       report.checks = checks; report.ignored = ignored;
       var edges = report.levelled.filter(function (c) { return c.edge; }).length;
       return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Hard Limiter Input Boost" + (LIMIT ? ", " + report.limited.length + " with a Hard Limiter at " + PEAK_MAX + " dB for their loudest words" : "") + "), " + report.needGain.length + " need gain, " + checks.length +
         " to check (" + report.noSpeech.length + " with no clear speech, left as they were), " + ignored + " with no speech ignored, " + report.outside.length +
-        " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ". Nothing saved.");
+        " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ", " + (report.pumping || []).length + " with room tone moving over " + PUMP_DB + " dB between pauses (marked)" + ". Nothing saved.");
     });
   }
 
