@@ -51,7 +51,7 @@ function clipOn(seq, t) { return seq.audioTracks[t].clips[0]; }
 async function run(h, action) {
   delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
   var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-  return mod.actions[action || "run"]({ tracks: "A5-A10", target: -20, zeroBase: false });
+  return mod.actions[action || "run"]({ tracks: "A5-A10", target: -20, zeroBase: false, sharedBoost: false });
 }
 
 function hlBoost(c) { return c._hl().map(function (h) { return h.boost; }); }
@@ -460,7 +460,7 @@ test("Dialogue limiter: lines a loud word held under -16 reach it (within 1.2 dB
   async function go(h, limit) {
     delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
     var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-    var r = await mod.actions.run({ tracks: "A5-A7", target: -16, limit: limit, ame: false, zeroBase: false });
+    var r = await mod.actions.run({ tracks: "A5-A7", target: -16, limit: limit, ame: false, zeroBase: false, sharedBoost: false });
     assert.equal(r.ok, true, r.error);
     return r;
   }
@@ -614,7 +614,7 @@ test("Volume baseline 0 dB (default): old Volume +10 with keys cleared, Volume m
     o[1]._level._value = Math.pow(10, (12 - 15) / 20);
     delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
     var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-    var r = await mod.actions.run({ tracks: "A5", target: -16, ame: false });
+    var r = await mod.actions.run({ tracks: "A5", target: -16, ame: false, sharedBoost: false });
     assert.equal(r.ok, true, r.error);
     var copy = h.P.project.activeSequence, tr = copy.audioTracks[4].clips;
     [0, 1].forEach(function (q) {
@@ -626,6 +626,38 @@ test("Volume baseline 0 dB (default): old Volume +10 with keys cleared, Volume m
     // Original untouched.
     assert.equal(o[0]._level._keys.length, 2); assert.equal(db(o[1]._level._value), 12);
     var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    assert.deepEqual(rep.outside, [], JSON.stringify(rep.outside));
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
+// Lee, 14 Dec 2026 23:35: "the hard limiter is different on every clip. Can it just average out".
+test("same Input Boost on every clip (default): one shared value, Volume makes up each clip's difference, all on target", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 400000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue shared "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    var srcs = [scale(decode(TONY_A), -10), decode(CHRIS_LONG), scale(decode(TONY_B), -16), decode(LAURA)], at = 1, cl = [];
+    srcs.forEach(function (x, k) { cl.push({ name: "s" + k + ".wav", start: at, source: x }); at += x.length / F.SR; });
+    t.push({ name: "IV", clips: cl });
+    var h = F.load({ name: "Ep 1", layout: t, deadAmplify: true });
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r = await mod.actions.run({ tracks: "A5", target: -16, ame: false });
+    assert.equal(r.ok, true, r.error);
+    var tr = h.P.project.activeSequence.audioTracks[4].clips, boosts = [], vols = [];
+    for (var q = 0; q < tr.numItems; q++) {
+      boosts.push(tr[q]._hl().map(function (x) { return x.boost; }));
+      vols.push(tr[q]._level._tv ? tr[q]._level._keys.map(function (k) { return db(k.v); }) : [db(tr[q]._level._value)]);
+    }
+    console.log("shared: boosts " + JSON.stringify(boosts) + " Volume " + JSON.stringify(vols));
+    var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    var B = rep.levelled[0].shared;
+    assert.ok(B > 0, "shared " + B);
+    // Every clip has one Hard Limiter at the shared boost, unless it needs more than Volume +15 gives on top.
+    boosts.forEach(function (b, k) { assert.equal(b.length, 1); assert.ok(Math.abs(b[0] - B) < 0.01 || vols[k].some(function (v) { return v > 14.9; }), "clip " + k + " boost " + b + " vs " + B); });
+    assert.ok(boosts.filter(function (b) { return Math.abs(b[0] - B) < 0.01; }).length >= 3, "most share it");
     assert.deepEqual(rep.outside, [], JSON.stringify(rep.outside));
   } finally { process.env.HOME = REAL_HOME; }
 });

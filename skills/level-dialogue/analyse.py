@@ -36,6 +36,7 @@ sys.path.insert(0, HERE)
 
 TARGET, MAXV = -20.0, 15.0     # speech loudness (LUFS, momentary, speech frames only)
 BOOST_MAX = 40.0          # most our Hard Limiter's Input Boost adds (its slider goes to +50 dB)
+SHARED = False            # one Input Boost for every clip (Lee, 14 Dec 23:35); each clip's Volume carries its own difference
 ZERO = False              # Volume baseline 0 dB (Lee, 14 Dec 23:30): raises go into the Input Boost, Volume tops at 0 + rides
 PEAK_MAX = -1.0           # clipping guard only: a phrase whose peak would pass this comes down (that phrase only)
 LIMIT, LIMIT_MAX = False, 9.0   # with LIMIT: peaks may plan up to PEAK_MAX + LIMIT_MAX; a Hard Limiter at PEAK_MAX catches them
@@ -268,8 +269,30 @@ def plan(wav, clips, ffmpeg='ffmpeg'):
         r.update(action='set',loudness=round(Ls,1),peak=round(float(ms['peak'].max()),1),want=round(want,2),
                  delta=dv,boost=boost,keys=keys,phrases=len(segs))
         if short>0: r['short_by']=short
+        if not nob: r['_segs'],r['_up'],r['_need']=segs,up,maxv+(c.get('boost') or 0.0)+want
         out.append(r)
+    if SHARED: share(out)
+    for r in out:
+        for k in ('_segs','_up','_need'): r.pop(k,None)
     return out
+
+def share(out):
+    """Lee, 14 Dec 2026 23:35 ("the hard limiter is different on every clip. Can it just average
+    out over all the clips"): one Input Boost for every levelled clip, the median of what they need
+    past Volume 0 dB (rounded to 0.5 dB); each clip's Volume base is the rest (+-, up to +15 less
+    its rides). Only a clip that needs more than that gets a bigger boost of its own."""
+    rs=[r for r in out if r.get('action')=='set' and '_need' in r]
+    if not rs: return
+    B=float(np.median([r['_need'] for r in rs]))
+    B=min(BOOST_MAX,max(0.0,round(B*2)/2))
+    for r in rs:
+        maxv=r.get('maxv',0.0); top=MAXV-r['_up']; base=r['_need']-B; b=B
+        if base>top: b=min(BOOST_MAX,B+base-top); base=top
+        short=round(max(0.0,r['_need']-base-b),1)
+        r['delta']=round(base-maxv,2); r['boost']=round(b,2) if (b>0 or (r.get('boost') or 0)>0) else None
+        r['keys']=keys_for(r['_segs'],r['b']-r['a'],base); r['shared']=B
+        if short>0: r['short_by']=short
+        else: r.pop('short_by',None)
 
 def pauses(ms):
     """Room tone: [[k0, k1, mean momentary LUFS]] for each pause of 0.4 s or more inside the clip
@@ -310,6 +333,7 @@ if __name__=='__main__':
     if j.get('limit'): LIMIT=True
     if j.get('limitMax') is not None: LIMIT_MAX=float(j['limitMax'])
     if j.get('zeroBase'): ZERO=True
+    if j.get('sharedBoost'): SHARED=True
     if j['mode']=='plan': out=plan(j['wav'],j['clips'],ff)
     elif j['mode']=='speech':
         import speech
