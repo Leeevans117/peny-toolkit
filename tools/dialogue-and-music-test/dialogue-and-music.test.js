@@ -192,3 +192,23 @@ test("Duck music unticked (Lee, 14 Dec 19:16): only the dialogue is levelled, In
     assert.equal(r2.ok, false); assert.match(r2.error, /Dialogue target loudness/);
   } finally { h.done(); }
 });
+
+test("Level dialogue unticked (Lee, 14 Dec 23:54): only the music is ducked under the dialogue tracks, dialogue never called", async function () {
+  var h = harness({ inOut: { a: 20, b: 60, set: true } });
+  try {
+    // Dialogue boxes that would stop a levelling run don't matter when levelling is off.
+    var r = await h.mod.actions.run({ level: false, inOut: true, tracks: "A5-A16", musicTracks: "A1-A4", target: "x" });
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(h.calls.map(function (c) { return c.skill + "/" + c.action + (c.p.jsxAction ? ":" + c.p.jsxAction : ""); }),
+      ["music-duck/run:range", "music-duck/run"]);
+    assert.equal(h.calls[1].p.dialogueTracks, "A5-A16"); assert.deepEqual(h.calls[1].p.range, { a: 20, b: 60, set: true });
+    assert.match(r.summary, /^Dialogue: not touched \(Level dialogue unticked\)\.\nMusic: Ducked 2 of 2/);
+    var last = h.progress[h.progress.length - 1];
+    assert.equal(last.event, "finished"); assert.equal(last.finished, last.total); assert.equal(last.failed, 0);
+    // Music box overlap still stops it; both unticked stops it.
+    var r2 = await h.mod.actions.run({ level: false, tracks: "A1-A17", musicTracks: "A1-A4" });
+    assert.equal(r2.ok, false); assert.match(r2.error, /both the music and the dialogue/);
+    var r3 = await h.mod.actions.run({ level: false, duck: false });
+    assert.equal(r3.ok, false); assert.match(r3.error, /nothing to do/);
+  } finally { h.done(); }
+});
