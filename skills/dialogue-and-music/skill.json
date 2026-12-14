@@ -33,6 +33,12 @@
       "default": true
     },
     {
+      "id": "zeroBase",
+      "type": "checkbox",
+      "label": "Volume baseline 0 dB (clears the dialogue clips' old Volume levels and keys on the copy; raises go into the Hard Limiter's Input Boost, Volume keys move a few dB around 0)",
+      "default": true
+    },
+    {
       "id": "check",
       "label": "Mixed tracks (speech checked first)",
       "placeholder": "A18, A19"

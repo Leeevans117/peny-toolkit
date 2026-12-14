@@ -41,7 +41,7 @@ function layout() {
   tracks.push({ name: "Laura", clips: [{ name: "laura.wav", start: 1, source: decode(LAURA) }] });                     // A5: quiet line, raw
   tracks.push({ name: "Chris", clips: [{ name: "chris.wav", start: 5, source: decode(CHRIS_LONG) }] });                // A6: long answer, raw
   tracks.push({ name: "Tony", clips: [{ name: "tony.wav", start: 24, source: scale(decode(TONY_A), 9) }] });          // A7: needs a few dB
-  tracks.push({ name: "Whisper", clips: [{ name: "whisper.wav", start: 33, source: scale(decode(LAURA), -10) }] });   // A8: past the cap
+  tracks.push({ name: "Whisper", clips: [{ name: "whisper.wav", start: 33, source: scale(decode(LAURA), -26) }] });   // A8: past the cap
   tracks.push({ name: "Own amp", clips: [{ name: "own.wav", start: 37, source: decode(TONY_B), amplify: [6] }] });    // A9: Lee's Amplify +6
   tracks.push({ name: "Hiss", clips: [{ name: "hiss.wav", start: 47, source: hiss(4, -40) }] });                     // A10: no speech
   return tracks;
@@ -51,7 +51,7 @@ function clipOn(seq, t) { return seq.audioTracks[t].clips[0]; }
 async function run(h, action) {
   delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
   var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-  return mod.actions[action || "run"]({ tracks: "A5-A10", target: -20 });
+  return mod.actions[action || "run"]({ tracks: "A5-A10", target: -20, zeroBase: false });
 }
 
 function hlBoost(c) { return c._hl().map(function (h) { return h.boost; }); }
@@ -93,14 +93,14 @@ test("speech levelled to -20 LUFS with few keys; boost past +15 dB with Hard Lim
     assert.ok(keys1[5].every(function (k) { return k[1] <= 15.001; }));
     // Tony: no Hard Limiter. Whisper: capped at +24 and still marked. Own amp: Lee's Amplify +6 untouched.
     assert.deepEqual(hl1[6], []);
-    assert.deepEqual(hl1[7], [24]);
+    assert.deepEqual(hl1[7], [40]);
     assert.deepEqual(clipOn(copy, 8)._ampDb(), [6]);
     // Hiss: left exactly as it was, marked for a listen.
     assert.equal(volTop(clipOn(copy, 9)), 0); assert.equal(clipOn(copy, 9)._level._tv, false); assert.deepEqual(clipOn(copy, 9)._hl(), []);
     var marks = copy._markers.map(function (m) { return m.name + " " + m.comments; }).sort();
     assert.equal(marks.length, 2, marks.join("\n"));
     assert.match(marks[0], /^Level Dialogue: check A10 .*no clear speech found; left as it was/);
-    assert.match(marks[1], /^Level Dialogue: needs gain A8 .*boosted \+24 dB and still too quiet/);
+    assert.match(marks[1], /^Level Dialogue: needs gain A8 .*boosted \+40 dB and still too quiet/);
     assert.ok(rep.boosted.every(function (b) { return /^boosted \+\d/.test(b.note); }));
     assert.match(r.summary, /boosted past \+15 dB with Hard Limiter Input Boost/);
     // Every levelled clip's speech within 1.5 dB of -20 LUFS in the fake's render (bar the whisper).
@@ -344,7 +344,7 @@ test("Media Encoder renders: Premiere free, the run stays on its copy while Lee 
       var statuses = [];
       delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
       var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function (x) { statuses.push(x); }, log: function () {} });
-      return mod.actions.run({ tracks: "A5", onlyListed: true }).then(function (r) { return { r: r, h: h, switched: function () { return switched; }, statuses: statuses }; });
+      return mod.actions.run({ tracks: "A5", onlyListed: true, zeroBase: false }).then(function (r) { return { r: r, h: h, switched: function () { return switched; }, statuses: statuses }; });
     }
     // An old run's render left behind (a stopped run): cleared at the start; its report stays.
     var old = path.join(WORK, "2026-01-01T00-00-00-000Z"); fs.mkdirSync(old, { recursive: true });
@@ -460,7 +460,7 @@ test("Dialogue limiter: lines a loud word held under -16 reach it (within 1.2 dB
   async function go(h, limit) {
     delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
     var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-    var r = await mod.actions.run({ tracks: "A5-A7", target: -16, limit: limit, ame: false });
+    var r = await mod.actions.run({ tracks: "A5-A7", target: -16, limit: limit, ame: false, zeroBase: false });
     assert.equal(r.ok, true, r.error);
     return r;
   }
@@ -541,7 +541,7 @@ test("NAT track in the dialogue box, no skipNat (Lee, 14 Dec 19:09): its quiet s
         return JSON.parse(cp.execFileSync("python3", [path.join(SKILL, "analyse.py")], { input: JSON.stringify({ mode: "check", wav: wav, ffmpeg: FFMPEG, clips: [{ a: 10, b: 10 + TONY_B[2], track: 5, id: "x" }] }) }).toString())[0];
       });
     }
-    var r = await mod.actions.run({ tracks: "A5-A6", target: -16, ame: false });
+    var r = await mod.actions.run({ tracks: "A5-A6", target: -16, ame: false, zeroBase: false });
     assert.equal(r.ok, true, r.error);
     var copy = h.P.project.activeSequence;
     var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
@@ -596,4 +596,36 @@ test("pump check: room tone lifted 6 dB in one pause only is caught; an even lif
     "print(len(P), A.pump(P,dict(speech=sp,m=m+4)), A.pump(P,dict(speech=sp,m=m2)))";
   var out = cp.execFileSync("python3", ["-c", py, SKILL]).toString().trim().split(" ").map(Number);
   assert.deepEqual(out, [2, 0, 6]);
+});
+
+// Lee, 14 Dec 2026 23:30: "the channel volume to have a nice baseline of 0DB then alter from there".
+test("Volume baseline 0 dB (default): old Volume +10 with keys cleared, Volume moves around 0, raise in the Input Boost, on target", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue zero "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    t.push({ name: "IV", clips: [{ name: "chris.wav", start: 1, source: scale(decode(CHRIS_LONG), -12) }, { name: "laura.wav", start: 20, source: decode(LAURA) }] });
+    var h = F.load({ name: "Ep 1", layout: t, deadAmplify: true });
+    // Lee's old levels on the original: Chris at +10 dB with two keys, Laura flat at +12.
+    var o = h.P.main.audioTracks[4].clips;
+    o[0]._level._tv = true; o[0]._level._keys = [{ t: o[0].inPoint.seconds + 1, v: Math.pow(10, (10 - 15) / 20) }, { t: o[0].inPoint.seconds + 5, v: Math.pow(10, (4 - 15) / 20) }];
+    o[1]._level._value = Math.pow(10, (12 - 15) / 20);
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r = await mod.actions.run({ tracks: "A5", target: -16, ame: false });
+    assert.equal(r.ok, true, r.error);
+    var copy = h.P.project.activeSequence, tr = copy.audioTracks[4].clips;
+    [0, 1].forEach(function (q) {
+      var c = tr[q], v = c._level._tv ? c._level._keys.map(function (k) { return db(k.v); }) : [db(c._level._value)];
+      console.log("zero base clip " + q + ": Volume " + JSON.stringify(v) + " HL " + JSON.stringify(c._hl()));
+      v.forEach(function (x) { assert.ok(x <= 3.05 && x >= -3.05, "clip " + q + " Volume " + x); });
+      assert.equal(c._hl().length, 1); assert.ok(c._hl()[0].boost > 10, JSON.stringify(c._hl()));
+    });
+    // Original untouched.
+    assert.equal(o[0]._level._keys.length, 2); assert.equal(db(o[1]._level._value), 12);
+    var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    assert.deepEqual(rep.outside, [], JSON.stringify(rep.outside));
+  } finally { process.env.HOME = REAL_HOME; }
 });
