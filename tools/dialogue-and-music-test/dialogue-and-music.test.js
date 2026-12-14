@@ -34,7 +34,7 @@ test("dialogue first, then music on the same copy, with one bar and one summary"
     assert.deepEqual(h.calls.map(function (c) { return c.skill + "/" + c.action + (c.p.jsxAction ? ":" + c.p.jsxAction : ""); }),
       ["music-duck/run:range", "level-dialogue/run", "level-dialogue/front", "music-duck/run"]);
     var lv = h.calls[1], mu = h.calls[3];
-    assert.equal(lv.p.tracks, "A5-A17"); assert.equal(lv.p.skipNat, true, "NAT not levelled"); assert.equal(lv.p.check, "A18"); assert.equal(lv.p.inOut, false); assert.equal(lv.p.ame, true);
+    assert.equal(lv.p.tracks, "A5-A17"); assert.ok(!lv.p.skipNat, "NAT levelled too (Lee, 14 Dec 19:09)"); assert.equal(lv.p.check, "A18"); assert.equal(lv.p.inOut, false); assert.equal(lv.p.ame, true);
     assert.equal(h.calls[2].p.sequenceId, "7", "the copy Level Dialogue levelled, by its id");
     assert.equal(mu.p.embedded, true, "Duck Music draws no bar of its own");
     assert.equal(mu.p.musicTracks, "A1-A4"); assert.equal(mu.p.dialogueTracks, "A5-A17");
