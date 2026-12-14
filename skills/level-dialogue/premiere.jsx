@@ -283,6 +283,21 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
   // Existing keyframes all move by delta, so rides and fades keep their shape. hl sets our Hard
   // Limiter (index: which Hard Limiter on the clip is ours, -1 to add one): Input Boost = boost dB
   // (past Volume's +15 dB), Maximum Amplitude = max dBFS. ampZero: an old Amplify of ours, to 0 dB.
+  // Volume baseline 0 dB (Lee, 14 Dec 2026 23:30: "the channel volume to have a nice baseline of
+  // 0DB then alter from there"): each listed clip's Volume keys are cleared and its Level set to
+  // 0 dB on the copy before it is measured. clips: [{track, id}] -> {done, bad}
+  if (params.action === "flatten") {
+    var fb = [], fd = 0, zero = Math.pow(10, -15 / 20);
+    for (var fc = 0; fc < params.clips.length; fc++) {
+      var fi = byNode(params.clips[fc].track, params.clips[fc].id), fl = fi ? volume(fi) : null;
+      if (!fl) { fb.push(params.clips[fc].id + " not found"); continue; }
+      if (fl.isTimeVarying()) fl.setTimeVarying(false);
+      fl.setValue(zero, true);
+      if (fl.isTimeVarying() || Math.abs(fl.getValue() - zero) > 1e-4) fb.push(params.clips[fc].id + " did not read back"); else fd++;
+    }
+    return fb.length ? T.fail(fb.length + " clip(s) kept their Volume.", { done: fd, bad: fb }) : T.ok(fd + " clip(s) at Volume 0 dB.", { done: fd });
+  }
+
   if (params.action === "apply") {
     var bad = [], done = 0, zeros = [], limits = [];
     for (var c = 0; c < params.clips.length; c++) {

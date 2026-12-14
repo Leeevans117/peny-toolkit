@@ -35,7 +35,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 TARGET, MAXV = -20.0, 15.0     # speech loudness (LUFS, momentary, speech frames only)
-BOOST_MAX = 24.0          # most our Amplify adds (its slider goes to about +48 dB)
+BOOST_MAX = 40.0          # most our Hard Limiter's Input Boost adds (its slider goes to +50 dB)
+ZERO = False              # Volume baseline 0 dB (Lee, 14 Dec 23:30): raises go into the Input Boost, Volume tops at 0 + rides
 PEAK_MAX = -1.0           # clipping guard only: a phrase whose peak would pass this comes down (that phrase only)
 LIMIT, LIMIT_MAX = False, 9.0   # with LIMIT: peaks may plan up to PEAK_MAX + LIMIT_MAX; a Hard Limiter at PEAK_MAX catches them
 def ceiling(lim=True): return PEAK_MAX + (LIMIT_MAX if LIMIT and lim else 0.0)
@@ -255,7 +256,7 @@ def plan(wav, clips, ffmpeg='ffmpeg'):
         nob=c.get('noBoost') or (c.get('noNewBoost') and (c.get('boost') or 0)<=0)
         if nob:                             # In to Out only, clip crossing an edge: Amplify is the whole clip, so Volume only
             dv=round(min(want,MAXV-up-maxv),2); boost=None; short=round(max(0.0,want-dv),1)
-        else: dv,boost,short=split(maxv,c.get('boost') or 0.0,want,MAXV-up)
+        else: dv,boost,short=split(maxv,c.get('boost') or 0.0,want,0.0 if ZERO else MAXV-up)
         base=maxv+dv
         keys=keys_for(segs,b-a,base)
         # Highest peak the change gives (each phrase at its own value): over PEAK_MAX -> limiter.
@@ -308,6 +309,7 @@ if __name__=='__main__':
     if j.get('peakMax') is not None: PEAK_MAX=float(j['peakMax'])
     if j.get('limit'): LIMIT=True
     if j.get('limitMax') is not None: LIMIT_MAX=float(j['limitMax'])
+    if j.get('zeroBase'): ZERO=True
     if j['mode']=='plan': out=plan(j['wav'],j['clips'],ff)
     elif j['mode']=='speech':
         import speech
