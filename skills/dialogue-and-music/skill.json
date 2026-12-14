@@ -27,10 +27,10 @@
       "placeholder": "-1"
     },
     {
-      "id": "limit",
+      "id": "gentleLimit",
       "type": "checkbox",
-      "label": "Limiter on loud words (off by default: Lee found it boosted interviews too hard, 14 Dec)",
-      "default": false
+      "label": "Gentle limiter on loud words (on: a line's loudest words are limited at -1 dBFS by 4 dB at most, so the line reaches the target and matches the next one)",
+      "default": true
     },
     {
       "id": "check",
