@@ -54,59 +54,67 @@ async function run(h, action) {
   return mod.actions[action || "run"]({ tracks: "A5-A10", target: -20 });
 }
 
-test("speech levelled to -20 LUFS with few keys; boost past +15 dB with Amplify; re-run without stacking; Lee's gain raised afterwards", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+function hlBoost(c) { return c._hl().map(function (h) { return h.boost; }); }
+// Lee, 14 Dec 2026 19:26: in his Ep 3 renders our Amplify boosts did nothing, so the quietest
+// lines stayed quiet. The fake now plays Amplify as doing nothing (deadAmplify) and the boost past
+// Volume's +15 dB is our Hard Limiter's Input Boost (Maximum Amplitude at the -1 dBFS ceiling).
+test("speech levelled to -20 LUFS with few keys; boost past +15 dB with Hard Limiter Input Boost; re-run without stacking; Lee's gain raised afterwards", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue "));
   process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
   process.env.HOME = home; // keeps the boost file out of Lee's own
   var T = [4, 5, 6, 7, 8, 9];
   try {
-    var h = F.load({ name: "Ep 1", layout: layout() });
+    var h = F.load({ name: "Ep 1", layout: layout(), deadAmplify: true });
     var r = await run(h);
     assert.equal(r.ok, true, r.error);
     console.log("run 1: " + r.summary);
     var copy = h.P.project.activeSequence, orig = h.P.main;
     assert.equal(copy.name, "Ep 1 TOOLKIT COPY");
     // Original untouched.
-    T.forEach(function (t) { assert.equal(db(clipOn(orig, t)._level._value), 0); assert.equal(clipOn(orig, t)._level._tv, false); });
+    T.forEach(function (t) { assert.equal(db(clipOn(orig, t)._level._value), 0); assert.equal(clipOn(orig, t)._level._tv, false); assert.deepEqual(clipOn(orig, t)._hl(), []); });
     assert.deepEqual(clipOn(orig, 8)._ampDb(), [6]);
-    assert.deepEqual(clipOn(orig, 4)._ampDb(), []);
     var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
-    var amp1 = {}, keys1 = {};
+    var hl1 = {}, keys1 = {};
     T.forEach(function (t) {
-      var c = clipOn(copy, t); amp1[t] = c._ampDb(); keys1[t] = c._level._keys.map(function (k) { return [Math.round(k.t * 100) / 100, db(k.v)]; });
+      var c = clipOn(copy, t); hl1[t] = hlBoost(c); keys1[t] = c._level._keys.map(function (k) { return [Math.round(k.t * 100) / 100, db(k.v)]; });
       var pl = rep.levelled.filter(function (x) { return x.track === t; })[0];
-      console.log("  A" + (t + 1) + " Volume top " + volTop(c) + " Amplify " + JSON.stringify(amp1[t]) + " keys " + JSON.stringify(keys1[t]) +
+      console.log("  A" + (t + 1) + " Volume top " + volTop(c) + " Hard Limiter " + JSON.stringify(c._hl()) + " keys " + JSON.stringify(keys1[t]) +
         (pl ? " speech " + pl.loudness + " LUFS, " + pl.phrases + " phrase value(s)" : ""));
     });
-    // Laura: Volume +15, one Amplify, added at the end of her effects.
-    assert.equal(amp1[4].length, 1); assert.ok(amp1[4][0] > 10, amp1[4]);
-    assert.equal(copy.audioTracks[4].clips[0].components[copy.audioTracks[4].clips[0].components.numItems - 1].displayName, "Amplify");
+    // No Amplify of ours anywhere.
+    T.forEach(function (t) { assert.deepEqual(clipOn(copy, t)._ampDb(), t === 8 ? [6] : [], "A" + (t + 1) + " Amplify"); });
+    // Laura: Volume +15, one Hard Limiter (Input Boost > 10 dB, Maximum Amplitude -1, not bypassed), last in her effects.
+    var lh = clipOn(copy, 4)._hl();
+    assert.equal(lh.length, 1); assert.ok(lh[0].boost > 10, JSON.stringify(lh)); assert.equal(lh[0].max, -1); assert.equal(lh[0].bypass, false);
+    assert.equal(volTop(clipOn(copy, 4)), 15);
+    assert.equal(copy.audioTracks[4].clips[0].components[copy.audioTracks[4].clips[0].components.numItems - 1].displayName, "Hard Limiter");
     // Chris's long answer: quiet phrases raised with a few keys (two per change), Volume <= +15.
     assert.ok(keys1[5].length >= 2 && keys1[5].length <= 12, JSON.stringify(keys1[5]));
     assert.ok(keys1[5].every(function (k) { return k[1] <= 15.001; }));
-    // Tony: no Amplify. Whisper: capped at +24 and still marked. Own amp: Lee's +6 untouched, first.
-    assert.deepEqual(amp1[6], []);
-    assert.deepEqual(amp1[7], [24]);
-    assert.equal(amp1[8][0], 6);
+    // Tony: no Hard Limiter. Whisper: capped at +24 and still marked. Own amp: Lee's Amplify +6 untouched.
+    assert.deepEqual(hl1[6], []);
+    assert.deepEqual(hl1[7], [24]);
+    assert.deepEqual(clipOn(copy, 8)._ampDb(), [6]);
     // Hiss: left exactly as it was, marked for a listen.
-    assert.equal(volTop(clipOn(copy, 9)), 0); assert.equal(clipOn(copy, 9)._level._tv, false); assert.deepEqual(clipOn(copy, 9)._ampDb(), []);
+    assert.equal(volTop(clipOn(copy, 9)), 0); assert.equal(clipOn(copy, 9)._level._tv, false); assert.deepEqual(clipOn(copy, 9)._hl(), []);
     var marks = copy._markers.map(function (m) { return m.name + " " + m.comments; }).sort();
     assert.equal(marks.length, 2, marks.join("\n"));
     assert.match(marks[0], /^Level Dialogue: check A10 .*no clear speech found; left as it was/);
     assert.match(marks[1], /^Level Dialogue: needs gain A8 .*boosted \+24 dB and still too quiet/);
     assert.ok(rep.boosted.every(function (b) { return /^boosted \+\d/.test(b.note); }));
+    assert.match(r.summary, /boosted past \+15 dB with Hard Limiter Input Boost/);
     // Every levelled clip's speech within 1.5 dB of -20 LUFS in the fake's render (bar the whisper).
     assert.deepEqual(rep.outside.filter(function (c) { return c.track !== 7; }), []);
     assert.deepEqual(rep.clipping.map(function (c) { return "A" + (c.track + 1) + " " + c.peak; }), []);
 
-    // Re-run on the copy: same Amplify moved (no new one), values about the same, no new keys.
+    // Re-run on the copy: same Hard Limiter moved (no new one), values about the same, no new keys.
     var adds = h.P.mutations.filter(function (m) { return /addAudioEffect/.test(m); }).length;
     var r2 = await run(h);
     assert.equal(r2.ok, true, r2.error);
     console.log("run 2: " + r2.summary);
-    assert.equal(h.P.mutations.filter(function (m) { return /addAudioEffect/.test(m); }).length, adds, "a re-run added an Amplify");
-    [4, 7].forEach(function (t) { var a = clipOn(copy, t)._ampDb(); assert.equal(a.length, 1); assert.ok(Math.abs(a[0] - amp1[t][0]) < 0.6, "A" + (t + 1) + " " + a + " vs " + amp1[t]); });
-    assert.equal(clipOn(copy, 8)._ampDb()[0], 6);
+    assert.equal(h.P.mutations.filter(function (m) { return /addAudioEffect/.test(m); }).length, adds, "a re-run added an effect");
+    [4, 7].forEach(function (t) { var a = hlBoost(clipOn(copy, t)); assert.equal(a.length, 1); assert.ok(Math.abs(a[0] - hl1[t][0]) < 0.6, "A" + (t + 1) + " " + a + " vs " + hl1[t]); });
+    assert.deepEqual(clipOn(copy, 8)._ampDb(), [6]);
     T.forEach(function (t) {
       var k = clipOn(copy, t)._level._keys;
       assert.equal(k.length, keys1[t].length, "A" + (t + 1) + " key count changed");
@@ -118,10 +126,35 @@ test("speech levelled to -20 LUFS with few keys; boost past +15 dB with Amplify;
     clipOn(copy, 4)._gain = 12;
     var r3 = await run(h);
     assert.equal(r3.ok, true, r3.error);
-    var a3 = clipOn(copy, 4)._ampDb();
-    console.log("after +12 dB Audio Gain: Laura Amplify " + a3 + " (was " + amp1[4] + ")");
-    assert.equal(a3.length, 1); assert.ok(Math.abs(a3[0] - (amp1[4][0] - 12)) < 0.6, a3);
+    var a3 = hlBoost(clipOn(copy, 4));
+    console.log("after +12 dB Audio Gain: Laura Input Boost " + a3 + " (was " + hl1[4] + ")");
+    assert.equal(a3.length, 1); assert.ok(Math.abs(a3[0] - (hl1[4][0] - 12)) < 0.6, a3);
     assert.ok(!h.P.mutations.some(function (m) { return m === "SAVE"; }));
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
+// A copy levelled before this change has an Amplify of ours (which did nothing in Lee's renders):
+// the re-run sets it to 0 dB and boosts with the Hard Limiter instead, so the line reaches target.
+test("old Amplify of ours from an earlier run: set to 0 dB, the Hard Limiter boosts instead and the line reaches -20", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue oldamp "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    t.push({ name: "Laura", clips: [{ name: "laura.wav", start: 1, source: decode(LAURA), amplify: [11] }] });
+    var h = F.load({ name: "Ep 1 TOOLKIT COPY", layout: t, deadAmplify: true });
+    var seq = h.P.main, c = clipOn(seq, 4);
+    fs.mkdirSync(path.join(home, ".peny-toolkit"), { recursive: true });
+    var b = {}; b[String(seq.sequenceID) + ":4:" + String(c.start.ticks)] = 0;
+    fs.writeFileSync(path.join(home, ".peny-toolkit", "level-dialogue-boosts.json"), JSON.stringify(b));
+    var r = await run(h);
+    assert.equal(r.ok, true, r.error);
+    console.log("old amp: " + r.summary + " | Amplify " + JSON.stringify(c._ampDb()) + " HL " + JSON.stringify(c._hl()));
+    assert.deepEqual(c._ampDb(), [0], "our old Amplify back to 0 dB");
+    assert.equal(c._hl().length, 1); assert.ok(c._hl()[0].boost > 10);
+    var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    assert.deepEqual(rep.outside, [], JSON.stringify(rep.outside));
   } finally { process.env.HOME = REAL_HOME; }
 });
 
