@@ -389,6 +389,28 @@ test("Dialogue limiter: lines a loud word held under -16 reach it (within 1.2 dB
   } finally { process.env.HOME = REAL_HOME; }
 });
 
+test("skipNat (one dialogue box on the combined button): a track named with NAT is not levelled; the others are", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue nat "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    t.push({ name: "Tony", clips: [{ name: "tony.wav", start: 1, source: scale(decode(TONY_A), 9) }] });
+    t.push({ name: "Dialogue_NAT", clips: [{ name: "nat.wav", start: 10, source: scale(decode(TONY_B), 9) }] });
+    var h = F.load({ name: "Ep 1", layout: t });
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r = await mod.actions.run({ tracks: "A5-A6", target: -16, skipNat: true, ame: false });
+    assert.equal(r.ok, true, r.error);
+    var copy = h.P.project.activeSequence;
+    var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    assert.deepEqual(rep.levelled.map(function (c) { return c.track; }), [4], "only Tony measured and planned");
+    assert.equal(volTop(clipOn(copy, 5)), 0, "NAT untouched"); assert.equal(clipOn(copy, 5)._level._tv, false);
+    assert.match(r.summary, /^1 clips levelled/);
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
 test("Level marked clips: runs (it used to stop at once on a missing setting)", async function () {
   delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
   var calls = [], mod = require(path.join(SKILL, "panel.js"))({ evalSkill: function (p) { calls.push(p.action); return Promise.resolve({ ok: true, details: { markers: [] } }); }, skillDir: SKILL, status: function () {}, log: function () {} });

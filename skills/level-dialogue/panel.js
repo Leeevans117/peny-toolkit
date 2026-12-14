@@ -332,7 +332,7 @@ module.exports = function (api) {
       dir = workDir();
       report.range = range;
       return jsx({ action: "copy" });
-    }).then(function () { return jsx({ action: "scan", tracks: main }); }).then(function (s) {
+    }).then(function () { return jsx({ action: "scan", tracks: main, skipNat: !!params.skipNat }); }).then(function (s) {
       remember(s);
       voice = s.clips.filter(function (c) { return inRange(c, range); }).map(function (c) { return limit(c, range); });
       report.muted = s.muted; report.noGain = s.noGain;

@@ -194,6 +194,9 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
       var t = params.tracks[n];
       if (t >= seq.audioTracks.numTracks) continue;
       var tr = seq.audioTracks[t];
+      // The combined button's one dialogue box can hold the NAT track (it drives the music dips):
+      // it is not levelled (14 Dec 2026).
+      if (params.skipNat && /NAT/.test(String(tr.name))) continue;
       if (tr.isMuted()) muted.push("A" + (t + 1)); // still levelled: mutes are often just for monitoring
       for (var i = 0; i < tr.clips.numItems; i++) {
         var it = tr.clips[i];

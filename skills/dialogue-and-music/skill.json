@@ -13,8 +13,8 @@
   "inputs": [
     {
       "id": "tracks",
-      "label": "Dialogue tracks to level",
-      "placeholder": "A5-A16"
+      "label": "Dialogue tracks (levelled, and the music dips wherever they have dialogue; a track with NAT in its name dips the music only where someone speaks, and is not levelled)",
+      "placeholder": "A5-A17"
     },
     {
       "id": "target",
@@ -53,11 +53,6 @@
       "id": "musicTracks",
       "label": "Music tracks",
       "placeholder": "A1-A4"
-    },
-    {
-      "id": "dialogueTracks",
-      "label": "Dialogue tracks the music ducks under (NAT read for speech)",
-      "placeholder": "A5-A17"
     },
     {
       "id": "dipDb",

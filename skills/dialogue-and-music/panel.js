@@ -50,7 +50,16 @@ module.exports = function (api) {
     // music tracks, which Duck Music would only have refused after 14 minutes of levelling).
     var bad = null;
     if (params.musicTracks && !P.trackSet(params.musicTracks)) bad = "Music tracks \"" + params.musicTracks + "\" not understood (e.g. A1-A4).";
-    else if (params.dialogueTracks && !P.trackSet(params.dialogueTracks)) bad = "Dialogue tracks \"" + params.dialogueTracks + "\" not understood (e.g. A5-A17).";
+    else if (params.tracks && !P.trackSet(params.tracks)) bad = "Dialogue tracks \"" + params.tracks + "\" not understood (e.g. A5-A17).";
+    // One dialogue box (Lee, 14 Dec 2026: "if I'm stating the dialogue tracks the music has to dip
+    // wherever dialogue in those tracks is present"): the tracks levelled are the tracks the music
+    // ducks under. A track named with NAT is only listened to for speech (ducking) and not levelled.
+    var dlgTracks = params.tracks && String(params.tracks).trim() ? params.tracks : "A5-A17";
+    if (!bad) {
+      var mus = P.trackSet(params.musicTracks && String(params.musicTracks).trim() ? params.musicTracks : "A1-A4"), dl = P.trackSet(dlgTracks), both = [];
+      for (var k in dl) if (dl.hasOwnProperty(k) && mus && mus[k]) both.push("A" + (+k + 1));
+      if (both.length) bad = both.join(", ") + " is in both the music and the dialogue tracks; a track is one or the other.";
+    }
     [["target", "Dialogue target loudness", -30, -6], ["peakMax", "Dialogue peaks up to", -12, 0], ["dipDb", "Music under dialogue", -60, 0], ["downRamp", "Fade down", 0, 5], ["fadeInto", "Fade down ends into the line", 0, 5], ["upRamp", "Fade up", 0, 5], ["upDelay", "Fade up starts after the line", 0, 5], ["gapBump", "Short gap rise", 0, 60], ["gapFull", "Full rise if gap at least", 0, 30]].forEach(function (x) {
       var v = params[x[0]];
       if (bad || v === undefined || v === null || String(v).trim() === "") return;
@@ -75,7 +84,7 @@ module.exports = function (api) {
         historyFile: path.join(os.homedir(), ".peny-toolkit", "dialogue-and-music-eta2.json"), onProgress: api.progress || function () {} });
       task.step("level2");
       say("Levelling dialogue" + (range ? " between In " + fmt(range.a) + " and Out " + fmt(range.b) : "") + "…");
-      return api.skillAction("level-dialogue", "run", { tracks: params.tracks, target: params.target, peakMax: params.peakMax, limit: params.limit !== false, check: params.check, onlyListed: params.onlyListed !== false, ame: params.ame !== false, inOut: !!range, range: range,
+      return api.skillAction("level-dialogue", "run", { tracks: dlgTracks, skipNat: true, target: params.target, peakMax: params.peakMax, limit: params.limit !== false, check: params.check, onlyListed: params.onlyListed !== false, ame: params.ame !== false, inOut: !!range, range: range,
         onStatus: function (t) { say("Levelling dialogue: " + t); } });
     }).then(function (r) {
       dlg = r;
@@ -89,7 +98,7 @@ module.exports = function (api) {
       });
     }).then(function () {
       say("Dialogue levelled. Ducking music (don't switch sequences for this short step)…");
-      return api.skillAction("music-duck", "run", { musicTracks: params.musicTracks, dialogueTracks: params.dialogueTracks, dipDb: params.dipDb, downRamp: params.downRamp, fadeInto: params.fadeInto, upRamp: params.upRamp, upDelay: params.upDelay, gapBump: params.gapBump, gapFull: params.gapFull, inOut: !!range, range: range,
+      return api.skillAction("music-duck", "run", { musicTracks: params.musicTracks, dialogueTracks: dlgTracks, dipDb: params.dipDb, downRamp: params.downRamp, fadeInto: params.fadeInto, upRamp: params.upRamp, upDelay: params.upDelay, gapBump: params.gapBump, gapFull: params.gapFull, inOut: !!range, range: range,
         embedded: true, onStep: function (id) { task.step("duck2-" + id); }, onStatus: function (t) { say(t); } });
     }).then(function (r) {
       duck = r;

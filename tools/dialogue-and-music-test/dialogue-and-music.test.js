@@ -28,13 +28,13 @@ function harness(opts) {
 test("dialogue first, then music on the same copy, with one bar and one summary", async function () {
   var h = harness({});
   try {
-    var r = await h.mod.actions.run({ tracks: "A5-A16", check: "A18", musicTracks: "A1-A4", dialogueTracks: "A5-A17", inOut: false });
+    var r = await h.mod.actions.run({ tracks: "A5-A17", check: "A18", musicTracks: "A1-A4", inOut: false });
     assert.equal(r.ok, true, r.error);
     // Range (read only, for the length), levelling, the levelled copy back in front, music.
     assert.deepEqual(h.calls.map(function (c) { return c.skill + "/" + c.action + (c.p.jsxAction ? ":" + c.p.jsxAction : ""); }),
       ["music-duck/run:range", "level-dialogue/run", "level-dialogue/front", "music-duck/run"]);
     var lv = h.calls[1], mu = h.calls[3];
-    assert.equal(lv.p.tracks, "A5-A16"); assert.equal(lv.p.check, "A18"); assert.equal(lv.p.inOut, false); assert.equal(lv.p.ame, true);
+    assert.equal(lv.p.tracks, "A5-A17"); assert.equal(lv.p.skipNat, true, "NAT not levelled"); assert.equal(lv.p.check, "A18"); assert.equal(lv.p.inOut, false); assert.equal(lv.p.ame, true);
     assert.equal(h.calls[2].p.sequenceId, "7", "the copy Level Dialogue levelled, by its id");
     assert.equal(mu.p.embedded, true, "Duck Music draws no bar of its own");
     assert.equal(mu.p.musicTracks, "A1-A4"); assert.equal(mu.p.dialogueTracks, "A5-A17");
@@ -86,7 +86,7 @@ test("dialogue stops: music not touched; music stops: says the dialogue is level
 test("Duck Music's inputs are checked before the dialogue pass starts", async function () {
   var h = harness({});
   try {
-    var r = await h.mod.actions.run({ musicTracks: "A1-A", dialogueTracks: "A5-A17" });
+    var r = await h.mod.actions.run({ musicTracks: "A1-A", tracks: "A5-A17" });
     assert.equal(r.ok, false); assert.match(r.error, /Music tracks "A1-A" not understood.*Nothing was changed/);
     var r2 = await h.mod.actions.run({ musicTracks: "A1-A4", dipDb: "-14db", upRamp: "ten" });
     assert.equal(r2.ok, false); assert.match(r2.error, /Fade up "ten" not understood/);
@@ -155,5 +155,21 @@ test("Limiter on loud words: on unless unticked, handed to Level Dialogue", asyn
     h.calls.length = 0;
     await h.mod.actions.run({ limit: false });
     assert.equal(h.calls[1].p.limit, false);
+  } finally { h.done(); }
+});
+
+test("one dialogue box: the tracks levelled are the tracks the music ducks under; a track in both boxes stops before anything changes", async function () {
+  var h = harness({});
+  try {
+    var r = await h.mod.actions.run({ tracks: "A4-A9", musicTracks: "A1-A3" });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(h.calls[1].p.tracks, "A4-A9"); assert.equal(h.calls[3].p.dialogueTracks, "A4-A9");
+    h.calls.length = 0;
+    var r0 = await h.mod.actions.run({});
+    assert.equal(h.calls[1].p.tracks, "A5-A17"); assert.equal(h.calls[3].p.dialogueTracks, "A5-A17", "blank: A5-A17 for both");
+    h.calls.length = 0;
+    var r2 = await h.mod.actions.run({ tracks: "A3 A4", musicTracks: "A1-A3" });
+    assert.equal(r2.ok, false); assert.match(r2.error, /A3 is in both the music and the dialogue tracks.*Nothing was changed/);
+    assert.equal(h.calls.length, 0);
   } finally { h.done(); }
 });
