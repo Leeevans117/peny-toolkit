@@ -35,6 +35,12 @@
       "default": true
     },
     {
+      "id": "sharedBoost",
+      "type": "checkbox",
+      "label": "Same Input Boost on every clip (the median of what they need; each clip's Volume makes up its own difference)",
+      "default": true
+    },
+    {
       "id": "check",
       "label": "Mixed tracks (speech checked first)",
       "placeholder": "A18, A19"
