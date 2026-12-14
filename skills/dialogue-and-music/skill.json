@@ -1,7 +1,7 @@
 {
   "id": "dialogue-and-music",
   "name": "Level dialogue + duck music",
-  "description": "Both audio passes in one go on one safe copy: Level Dialogue first (each clip's speech to the target loudness, -16 LUFS unless set, quiet phrases raised, Amplify where Volume is not enough), then Duck Music on the same copy, so the music dips under the levelled dialogue (-6 dB clip gain, music Volume -14 dB under speech, -20 dB in total, fades 0.6 s; NAT only where it holds speech). Tick \"Only between In and Out\" to change only what plays between the sequence's In and Out points. One progress bar and one summary; each pass also writes its own report. Nothing is saved. The fade down overlaps the start of each line: it starts 0.2 s before the dialogue clip and finishes 0.4 s into it (Lee's own Ep 1 dips), so there is no quiet moment before anyone speaks; \"Fade down ends this far into the line\" changes the 0.4 (0: fully down as the line starts). The fade up starts as the line ends (\"Fade up starts this long after the line\", 0 unless set). Renders go through Media Encoder by default, so Premiere stays free: work in any other sequence meanwhile, but leave the TOOLKIT COPY alone (its track mutes change during each render), and don't switch sequences during the short music step at the end. If Media Encoder is not there or its file is wrong, that render is done in Premiere instead and the summary says so.",
+  "description": "The whole audio polish in one go, in the order it needs, on one safe copy: 1) Level Dialogue (each clip's speech to the target loudness, -16 LUFS unless set, quiet phrases raised, Amplify where Volume is not enough), 2) Duck Music on the same copy (-6 dB clip gain, music Volume -14 dB under speech, -20 dB in total, fades 0.6 s; NAT only where it holds speech), 3) Master for YouTube: the copy nested in a new \"<copy> MASTER YouTube TOOLKIT COPY\" with one Hard Limiter, measured by renders until the whole mix reads -14 LUFS with true peak at or under -1 dBTP. It all works on loudness, not peaks: peak normalising lines up the loudest spikes, not the voices. With the master on, a loud word may peak up to +2 dBFS so its line still reaches the target (real interview lines peak 15-18 dB over their speech loudness, so a -1 dBFS ceiling held most of them 1-3 dB short); the master's limiter takes those words back under -1 dBTP. Play the MASTER sequence to hear the finished mix; the copy on its own can clip on a loud word. Everything stays as Volume keys, Amplify and one Hard Limiter you can change by hand, and the master is a nest, so changes in the copy play through it (run the master again after big changes). Tick \"Only between In and Out\" to change only what plays between the sequence's In and Out points (the master is then skipped: it measures the whole programme). Untick \"Then master\" to stop after the music. One progress bar and one summary; each pass also writes its own report. Nothing is saved. The fade down overlaps the start of each line: it starts 0.2 s before the dialogue clip and finishes 0.4 s into it (Lee's own Ep 1 dips); \"Fade down ends this far into the line\" changes the 0.4. The fade up starts as the line ends (\"Fade up starts this long after the line\", 0 unless set). Renders go through Media Encoder by default, so Premiere stays free: work in any other sequence meanwhile, but leave the TOOLKIT COPY alone (its track mutes change during each render), and don't switch sequences during the short music step. If Media Encoder is not there or its file is wrong, that dialogue render is done in Premiere instead and the summary says so.",
   "order": 7.35,
   "icon": "icon.svg",
   "tint": [
@@ -20,6 +20,11 @@
       "id": "target",
       "label": "Dialogue target loudness, LUFS speech",
       "placeholder": "-16"
+    },
+    {
+      "id": "peakMax",
+      "label": "Dialogue peaks up to, dBFS (+2 with the master: its limiter catches them; -1 without)",
+      "placeholder": "2"
     },
     {
       "id": "check",
@@ -88,14 +93,20 @@
       "type": "checkbox",
       "label": "Only between In and Out",
       "default": false
+    },
+    {
+      "id": "master",
+      "type": "checkbox",
+      "label": "Then master for YouTube (-14 LUFS, -1 dBTP) on a MASTER copy",
+      "default": true
     }
   ],
   "actions": [
     {
       "id": "run",
-      "label": "Level dialogue + duck music",
+      "label": "Level dialogue, duck music, master",
       "style": "primary",
-      "confirm": "Level the dialogue and then duck the music on one safe copy of this sequence? Dialogue clips get new Volume keys (and Amplify where needed); music clips go to -6 dB with new Volume keyframes, their Volume dipping to -14 dB (-20 dB in total) under dialogue. With \"Only between In and Out\" ticked nothing outside In to Out changes. Only the TOOLKIT COPY changes; nothing is saved."
+      "confirm": "Level the dialogue, duck the music and master for YouTube, in that order? Dialogue clips on the copy get new Volume keys (and Amplify where needed); music clips go to -6 dB with Volume keyframes dipping to -14 dB (-20 dB in total) under dialogue; then a \"<copy> MASTER YouTube TOOLKIT COPY\" sequence is made with the copy nested in it and one Hard Limiter set by measuring renders to -14 LUFS / -1 dBTP. With \"Only between In and Out\" ticked nothing outside In to Out changes and the master is skipped. Only TOOLKIT COPY sequences change; nothing is saved."
     }
   ]
 }

@@ -286,6 +286,57 @@ test("the copy is gone mid-run: stops, nothing more changed", async function () 
   assert.equal(f.ok, true);
 });
 
+test("Dialogue peaks up to (master runs after): a short line a loud word held under -16 now reaches it; -1 dBFS as before when not set", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue peak "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  // Tony's line, 2.4 s (under 3 s: no phrase keys, so the whole clip is what the ceiling holds), at
+  // +9 dB: speech about -23 LUFS, peaking about 18 dB over that.
+  function lay() {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    t.push({ name: "Tony", clips: [{ name: "tony.wav", start: 1, source: scale(decode([TONY_DIR, 241.48, 2.4]), 9) }] });
+    return t;
+  }
+  async function go(peakMax) {
+    var h = F.load({ name: "Ep 1", layout: lay() });
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r = await mod.actions.run({ tracks: "A5", target: -16, peakMax: peakMax });
+    assert.equal(r.ok, true, r.error);
+    var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    // What the clip measures now: the fake renders it through Volume and Amplify.
+    var wav = path.join(home, "now-" + String(peakMax) + ".wav");
+    await h.evalSkill({ action: "render", tracks: [4], path: wav, range: null, sequenceId: h.P.project.activeSequence.sequenceID });
+    var got = JSON.parse(cp.execFileSync(process.env.PENY_PY || "python3", [path.join(SKILL, "analyse.py")], { input: JSON.stringify({ mode: "check", wav: wav, ffmpeg: FFMPEG, clips: [{ a: 1, b: 3.4, track: 4, id: "x" }] }) }).toString())[0];
+    console.log("  peaks up to " + (peakMax === undefined ? "(not set)" : peakMax) + ": speech " + got.loudness + " LUFS, peak " + got.peak + " dBFS; " + r.summary);
+    return { got: got, rep: rep };
+  }
+  try {
+    var before = await go(undefined), after = await go(2);
+    assert.ok(before.got.peak <= -0.9, "held at -1 dBFS: " + before.got.peak);
+    assert.ok(before.got.loudness < -17, "held short of -16: " + before.got.loudness);
+    assert.ok(Math.abs(after.got.loudness + 16) <= 1, "reaches -16: " + after.got.loudness);
+    assert.ok(after.got.peak <= 2.1, "peak at most +2 dBFS: " + after.got.peak);
+    assert.deepEqual(after.rep.outside, []);
+    var bad = await (function () {
+      delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+      var calls = [], mod = require(path.join(SKILL, "panel.js"))({ evalSkill: function (p) { calls.push(p); return Promise.resolve({ ok: false, error: "no" }); }, skillDir: SKILL, status: function () {}, log: function () {} });
+      return mod.actions.run({ tracks: "A5", peakMax: "7" }).then(function (r) { r.calls = calls.length; return r; });
+    }());
+    assert.equal(bad.ok, false); assert.match(bad.error, /Dialogue peaks up to "7" not understood/); assert.equal(bad.calls, 0);
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
+test("Level marked clips: runs (it used to stop at once on a missing setting)", async function () {
+  delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+  var calls = [], mod = require(path.join(SKILL, "panel.js"))({ evalSkill: function (p) { calls.push(p.action); return Promise.resolve({ ok: true, details: { markers: [] } }); }, skillDir: SKILL, status: function () {}, log: function () {} });
+  var r = await mod.actions.marked({});
+  assert.equal(r.ok, false);
+  assert.match(r.error, /No "needs gain" markers on this sequence/);
+  assert.deepEqual(calls, ["marked"]);
+});
+
 test("Target loudness box: a value it cannot read stops before anything changes", async function () {
   var calls = [];
   delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];

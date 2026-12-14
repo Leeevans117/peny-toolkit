@@ -56,7 +56,12 @@ function note(c, extra) { return "A" + (c.track + 1) + " | " + c.a.toFixed(3) + 
 // final -19.7 (clip gain + Volume only, effects left out). Default -16; the "Target loudness"
 // box sets it per run and analyse.py gets the same value.
 var DEFAULT_TARGET = -16, TARGET = DEFAULT_TARGET, BOOST_MAX = 24, OFF = 1.5; // OFF: dB from TARGET that counts as off
-var PEAK_MAX = -1; // as analyse.py: a clip held below target by a loud word is not "off"
+// PEAK_MAX: as analyse.py, a clip held below target by a loud word is not "off". -1 dBFS unless the
+// run says otherwise: the combined button lets the dialogue peak higher when "Master for YouTube"
+// runs last, because the master's Hard Limiter then catches those words (Lee, 14 Dec 2026: speech
+// lines peak 15-18 dB over their speech loudness, so at -16 LUFS a -1 dBFS guard held most of them
+// 1-3 dB short of the target).
+var DEFAULT_PEAK = -1, PEAK_MAX = DEFAULT_PEAK;
 function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > PEAK_MAX - 0.6); }
 function fixBy(c) { return Math.min(TARGET - c.loudness, PEAK_MAX - c.peak); }
 
@@ -130,7 +135,7 @@ module.exports = function (api) {
       });
       // The render of In to Out starts at In: clip times move by In and back.
       var off = range ? range.a : 0;
-      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, target: TARGET, clips: clips.map(function (c) {
+      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, target: TARGET, peakMax: PEAK_MAX, clips: clips.map(function (c) {
         var x = {}; for (var k in c) if (c.hasOwnProperty(k)) x[k] = c[k];
         x.a = c.a - off; x.b = c.b - off; return x;
       }) }));
@@ -259,10 +264,17 @@ module.exports = function (api) {
     var n = parseFloat(String(v).replace(/lufs|db/ig, ""));
     return isNaN(n) || n < -30 || n > -6 ? null : n;
   }
+  // "Dialogue peaks up to" (combined button): blank means DEFAULT_PEAK; else -6 to +6 dBFS.
+  function peakOf(v) {
+    if (v === undefined || v === null || String(v).trim() === "") return DEFAULT_PEAK;
+    var n = parseFloat(String(v).replace(/dbfs|db/ig, ""));
+    return isNaN(n) || n < -6 || n > 6 ? null : n;
+  }
   function run(params) {
-    var tg = targetOf(params.target);
+    var tg = targetOf(params.target), pk = peakOf(params.peakMax);
     if (tg === null) return Promise.resolve({ ok: false, error: "Target loudness \"" + params.target + "\" not understood (-30 to -6 LUFS, e.g. -16). Nothing was changed." });
-    TARGET = tg;
+    if (pk === null) return Promise.resolve({ ok: false, error: "Dialogue peaks up to \"" + params.peakMax + "\" not understood (-6 to +6 dBFS, e.g. 2). Nothing was changed." });
+    TARGET = tg; PEAK_MAX = pk;
     useAme = params.ame !== false; lock = null; renderLog = [];
     var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = params.onlyListed ? [] : parseTracks(params.check, "A18, A19"), dir;
     // "Only the dialogue tracks listed" (Lee, 12 Dec 20:51): the mixed tracks are skipped, so
@@ -334,8 +346,8 @@ module.exports = function (api) {
   }
 
   // Second button: marked clips whose Audio Gain has gone up since they were marked.
-  function marked() {
-    TARGET = DEFAULT_TARGET;
+  function marked(params) {
+    TARGET = DEFAULT_TARGET; PEAK_MAX = DEFAULT_PEAK;
     useAme = params.ame !== false; lock = null; renderLog = [];
     var t = tools(), dir = workDir(), todo = [], waiting = [], markers;
     range = null; say = api.status;
