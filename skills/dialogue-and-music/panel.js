@@ -53,7 +53,10 @@ module.exports = function (api) {
     else if (params.tracks && !P.trackSet(params.tracks)) bad = "Dialogue tracks \"" + params.tracks + "\" not understood (e.g. A5-A17).";
     // One dialogue box (Lee, 14 Dec 2026: "if I'm stating the dialogue tracks the music has to dip
     // wherever dialogue in those tracks is present"): the tracks levelled are the tracks the music
-    // ducks under. A track named with NAT is only listened to for speech (ducking) and not levelled.
+    // ducks under. Every track in the box is levelled, NAT tracks included (Lee, 14 Dec 2026 19:09:
+    // "It should just level all the tracks I say are in dialogue"); Level Dialogue only measures and
+    // raises the speech in a clip, and leaves clips with no speech alone. Duck Music still dips
+    // under a NAT track only where someone speaks.
     var dlgTracks = params.tracks && String(params.tracks).trim() ? params.tracks : "A5-A17";
     if (!bad) {
       var mus = P.trackSet(params.musicTracks && String(params.musicTracks).trim() ? params.musicTracks : "A1-A4"), dl = P.trackSet(dlgTracks), both = [];
@@ -84,7 +87,7 @@ module.exports = function (api) {
         historyFile: path.join(os.homedir(), ".peny-toolkit", "dialogue-and-music-eta2.json"), onProgress: api.progress || function () {} });
       task.step("level2");
       say("Levelling dialogue" + (range ? " between In " + fmt(range.a) + " and Out " + fmt(range.b) : "") + "…");
-      return api.skillAction("level-dialogue", "run", { tracks: dlgTracks, skipNat: true, target: params.target, peakMax: params.peakMax, limit: params.limit === true, check: params.check, onlyListed: params.onlyListed !== false, ame: params.ame !== false, inOut: !!range, range: range,
+      return api.skillAction("level-dialogue", "run", { tracks: dlgTracks, target: params.target, peakMax: params.peakMax, limit: params.limit === true, check: params.check, onlyListed: params.onlyListed !== false, ame: params.ame !== false, inOut: !!range, range: range,
         onStatus: function (t) { say("Levelling dialogue: " + t); } });
     }).then(function (r) {
       dlg = r;

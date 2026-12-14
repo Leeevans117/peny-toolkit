@@ -411,6 +411,39 @@ test("skipNat (one dialogue box on the combined button): a track named with NAT 
   } finally { process.env.HOME = REAL_HOME; }
 });
 
+test("NAT track in the dialogue box, no skipNat (Lee, 14 Dec 19:09): its quiet speech is levelled, its no-speech clip left alone", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue nat on "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    t.push({ name: "Tony", clips: [{ name: "tony.wav", start: 1, source: decode(TONY_A) }] });
+    t.push({ name: "NAT + Dialogue", clips: [{ name: "nat.wav", start: 10, source: scale(decode(TONY_B), -8) }, { name: "nathiss.wav", start: 30, source: hiss(4, -40) }] });
+    var h = F.load({ name: "Ep 1", layout: t });
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    function natNow() {
+      var wav = path.join(home, "nat-" + Date.now() + ".wav");
+      return h.evalSkill({ action: "render", tracks: [5], path: wav, range: null }).then(function () {
+        return JSON.parse(cp.execFileSync("python3", [path.join(SKILL, "analyse.py")], { input: JSON.stringify({ mode: "check", wav: wav, ffmpeg: FFMPEG, clips: [{ a: 10, b: 10 + TONY_B[2], track: 5, id: "x" }] }) }).toString())[0];
+      });
+    }
+    var r = await mod.actions.run({ tracks: "A5-A6", target: -16, ame: false });
+    assert.equal(r.ok, true, r.error);
+    var copy = h.P.project.activeSequence;
+    var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    assert.ok(rep.levelled.some(function (c) { return c.track === 5 && c.action === "set" && c.want > 3; }), "NAT speech planned up: " + JSON.stringify(rep.levelled.map(function (c) { return [c.track, c.action, c.want]; })));
+    assert.ok(rep.noSpeech.some(function (c) { return c.track === 5; }), "hiss clip listed as no speech");
+    var before = rep.levelled.filter(function (c) { return c.track === 5; })[0].loudness, after = await natNow();
+    assert.ok(after.loudness > before + 3, "NAT speech raised: " + before + " -> " + after.loudness);
+    // Same rule as every dialogue clip: to -16, or until its loudest word reaches -1 dBFS (limiter off).
+    assert.ok(Math.abs(after.loudness + 16) < 1.6 || Math.abs(after.peak + 1) < 0.6, "NAT speech near -16 or peaks at -1: " + after.loudness + " / " + after.peak);
+    console.log("NAT clip " + before + " -> " + after.loudness + " LUFS, peak " + after.peak);
+    assert.ok(!h.P.mutations.some(function (m) { return /^nathiss\.wav/.test(m); }), "hiss untouched: " + h.P.mutations.join(", "));
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
 test("Level marked clips: runs (it used to stop at once on a missing setting)", async function () {
   delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
   var calls = [], mod = require(path.join(SKILL, "panel.js"))({ evalSkill: function (p) { calls.push(p.action); return Promise.resolve({ ok: true, details: { markers: [] } }); }, skillDir: SKILL, status: function () {}, log: function () {} });
