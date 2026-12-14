@@ -256,22 +256,29 @@ module.exports = function (api) {
       return analyse(t, "plan", wav, clips).then(function (p) { plan = p; fs.unlinkSync(wav); });
     }).then(function () { return apply(changes(plan)); }).then(function () {
       return check(t, dir, name + "-after", tracks, plan);
-    }).then(function (got) {
-      // Speech loudness off by more than 1 dB in the render (boost, pan, overlaps): the whole
-      // clip moves once. Peaks never move a clip.
-      // A clip crossing In or Out is not corrected as a whole (that would move it outside the range).
-      got.forEach(function (c) { var s = byId[c.track + ":" + c.id]; if (s) c.lim = s.lim; });
-      var fix = got.filter(function (c) { return c.loudness !== null && Math.abs(fixBy(c)) > 1 && !c.edge; }).map(function (c) {
-        var s = byId[c.track + ":" + c.id] || c;
-        return correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta, boost: s.boost, ampIndex: s.ampIndex, ampDb: s.ampDb, hlIndex: s.hlIndex }, fixBy(c));
-      });
-      if (!fix.length) return got;
-      return apply(fix).then(function () { return check(t, dir, name + "-final", tracks, plan); });
-    }).then(function (got) {
+    }).then(function (got) { return pass(t, dir, name, tracks, plan, got, 1, {}); }).then(function (got) {
       got.forEach(function (c) { var s = byId[c.track + ":" + c.id]; if (s) c.lim = s.lim; });
       left = got.filter(outside);
       return { plan: plan, outside: left, clipping: got.filter(function (c) { return c.peak !== null && c.peak > PEAK_MAX + 0.1; }) };
     });
+  }
+  // Speech loudness off by more than 1 dB in the render (boost, pan, overlaps): the whole clip
+  // moves, then is rendered and checked again, up to PASSES times (Lee, 14 Dec 2026 22:05: one
+  // correction left 31 of 98 cuts jumping 3 dB or more). Peaks never move a clip. A clip
+  // crossing In or Out is not corrected as a whole (that would move it outside the range).
+  // moved: Volume already added by earlier passes, per clip, on top of the plan's delta.
+  var PASSES = 3;
+  function pass(t, dir, name, tracks, plan, got, n, moved) {
+    got.forEach(function (c) { var s = byId[c.track + ":" + c.id]; if (s) c.lim = s.lim; });
+    if (n > PASSES) return Promise.resolve(got);
+    var fix = got.filter(function (c) { return c.loudness !== null && Math.abs(fixBy(c)) > 1 && !c.edge; }).map(function (c) {
+      var s = byId[c.track + ":" + c.id] || c, k = c.track + ":" + c.id;
+      var f = correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta + (moved[k] || 0), boost: s.boost, ampIndex: s.ampIndex, ampDb: s.ampDb, hlIndex: s.hlIndex }, fixBy(c));
+      moved[k] = (moved[k] || 0) + f.delta;
+      return f;
+    }).filter(function (f) { return Math.abs(f.delta) > 0.01 || f.hl; });
+    if (!fix.length) return Promise.resolve(got);
+    return apply(fix).then(function () { return check(t, dir, name + "-pass" + n, tracks, plan); }).then(function (g2) { return pass(t, dir, name, tracks, plan, g2, n + 1, moved); });
   }
   function check(t, dir, name, tracks, plan) {
     return render(dir, name, tracks).then(function (wav) {
