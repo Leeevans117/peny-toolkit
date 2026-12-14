@@ -72,9 +72,14 @@ function ceilingOf(c) { return PEAK_MAX + (LIMIT && c && c.lim ? LIMIT_MAX : 0);
 function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > ceilingOf(c) - 0.6); }
 function fixBy(c) { return Math.min(TARGET - c.loudness, ceilingOf(c) - c.peak); }
 
-// Which Amplify on a clip is ours (the boost for clips too quiet for Volume's +15 dB):
-// remembered per copy, track and clip start, so a re-run moves the same Amplify rather than
-// adding another. Lee's own Amplify effects are never touched.
+// The boost for clips too quiet for Volume's +15 dB is our Hard Limiter's Input Boost (Lee, 14 Dec
+// 2026 19:26, "half arsed": in both of his Ep 3 runs every Amplify boost of ours, up to +11 dB,
+// left the render where Volume alone put it, so the quietest lines stayed quiet. Sound Pass and
+// Master for YouTube boost with Hard Limiter Input Boost, measured by render). Its Maximum
+// Amplitude sits at the peak ceiling, so it only catches what would pass it. Which Hard Limiter is
+// ours is remembered per copy, track and clip start (key + ":hl"), so a re-run moves the same one.
+// An Amplify of ours from an earlier run (key alone) is set back to 0 dB when its clip changes.
+// Lee's own Amplify and Hard Limiter effects are never touched.
 var BOOST_FILE = path.join(os.homedir(), ".peny-toolkit", "level-dialogue-boosts.json");
 function boostKey(seqId, c) { return seqId + ":" + c.track + ":" + c.ticks; }
 function limitKey(seqId, c) { return boostKey(seqId, c) + ":hl"; }
@@ -82,18 +87,28 @@ function readBoosts() { try { return JSON.parse(fs.readFileSync(BOOST_FILE, "utf
 function saveBoosts(b) {
   try { fs.mkdirSync(path.dirname(BOOST_FILE), { recursive: true }); fs.writeFileSync(BOOST_FILE, JSON.stringify(b, null, 1)); } catch (e) {}
 }
-// Marks each scanned clip with ampIndex (our Amplify, -1 if none) and boost (its dB now).
+// Marks each scanned clip with hlIndex (our Hard Limiter, -1 if none), boost (its Input Boost, dB),
+// and ampIndex / ampDb (an old Amplify of ours, -1 if none).
 function ourBoosts(seqId, clips) {
   var b = readBoosts();
   clips.forEach(function (c) {
     var i = b[boostKey(seqId, c)];
     var ok = typeof i === "number" && c.amps && i < c.amps.length && c.amps[i] !== null;
     c.ampIndex = ok ? i : -1;
-    c.boost = ok ? c.amps[i] : 0;
+    c.ampDb = ok ? c.amps[i] : 0;
     var h = b[limitKey(seqId, c)];
     c.hlIndex = typeof h === "number" && c.hls && h < c.hls.length ? h : -1;
     c.lim = c.hlIndex >= 0;
+    var hb = c.lim && c.hls[c.hlIndex] ? c.hls[c.hlIndex].boost : null;
+    c.boost = typeof hb === "number" ? hb : 0;
   });
+}
+// The Hard Limiter change for a clip: boost dB on ours (index -1 adds one) at the ceiling, and an
+// old Amplify of ours back to 0 dB.
+function hlChange(ch, s, boost) {
+  ch.hl = { index: s.hlIndex >= 0 ? s.hlIndex : -1, boost: Math.round(Math.max(0, boost) * 100) / 100, max: PEAK_MAX };
+  if (s.ampIndex >= 0 && Math.abs(s.ampDb || 0) > 0.01) ch.ampZero = s.ampIndex;
+  return ch;
 }
 // A whole-clip correction (dB) shared between Volume and our boost, as analyse.split does.
 // Keys on the clip all move with it, so its phrase rides keep their shape.
@@ -102,10 +117,9 @@ function correction(c, want) {
   if (want < 0 && b > 0) { nb = Math.max(0, b + want); want -= nb - b; }
   dv = Math.max(-6, Math.min(want, 15 - v, 6));
   var rest = Math.min(want, 6) - dv;
-  // A clip with our limiter and no Amplify of ours: a new Amplify would sit after the limiter.
-  if (rest > 0.05 && b + rest > 0.1 && !(c.hlIndex >= 0 && c.ampIndex < 0)) nb = Math.min(BOOST_MAX, b + rest);
+  if (rest > 0.05 && b + rest > 0.1) nb = Math.min(BOOST_MAX, b + rest);
   var out = { track: c.track, id: c.id, delta: Math.round(dv * 100) / 100, keys: [] };
-  if (Math.abs(nb - b) > 0.01) out.boost = { db: Math.round(nb * 100) / 100, index: c.ampIndex };
+  if (Math.abs(nb - b) > 0.01) hlChange(out, c, nb);
   return out;
 }
 
@@ -150,7 +164,6 @@ module.exports = function (api) {
       child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, target: TARGET, peakMax: PEAK_MAX, limit: LIMIT, limitMax: LIMIT_MAX, clips: clips.map(function (c) {
         var x = {}; for (var k in c) if (c.hasOwnProperty(k)) x[k] = c[k];
         x.a = c.a - off; x.b = c.b - off;
-        if (c.hlIndex >= 0) x.noNewBoost = true;
         return x;
       }) }));
     }).then(function (out) { var off = range ? range.a : 0; out.forEach(function (c) { c.a += off; c.b += off; }); return out; });
@@ -199,31 +212,29 @@ module.exports = function (api) {
       var ch = { track: c.track, id: c.id, delta: c.delta, keys: c.keys };
       // Crossing In or Out: keys are relative to the part inside; the jsx wants them from the clip's start.
       if (c.edge) { ch.range = [c.a, c.b]; ch.keys = (c.keys || []).map(function (k) { return [Math.round((k[0] + c.a - c.edge.a) * 1000) / 1000, k[1]]; }); return ch; }
-      if (c.boost !== null && c.boost !== undefined && (c.ampIndex >= 0 || c.boost > 0)) ch.boost = { db: c.boost, index: c.ampIndex };
-      var s = byId[c.track + ":" + c.id] || c;
-      // Our limiter: added where the plan asks for one, kept at the ceiling where there is one already.
-      if (c.limit || s.hlIndex >= 0) ch.limit = { index: s.hlIndex >= 0 ? s.hlIndex : -1, max: PEAK_MAX };
+      var s = byId[c.track + ":" + c.id] || c, nb = c.boost !== null && c.boost !== undefined ? c.boost : 0;
+      // Our Hard Limiter: added where the clip needs a boost past Volume's +15 dB or the plan asks
+      // for the limiter, kept (at the new boost, at the ceiling) where there is one already.
+      if (nb > 0 || c.limit || s.hlIndex >= 0) hlChange(ch, s, nb);
       return ch;
     });
   }
-  // Applies, then remembers which Amplify is ours on each boosted clip.
+  // Applies, then remembers which Hard Limiter is ours on each boosted or limited clip.
   var seqId = null, byId = {};
   function apply(list) {
     if (!list.length) return Promise.resolve();
-    // Boosts are remembered even when some clip failed, so a re-run never adds a second Amplify.
+    // Ours are remembered even when some clip failed, so a re-run never adds a second one.
     return call({ action: "apply", clips: list }).then(function (r) {
       var d = r.details, b = readBoosts();
-      ((d && d.boosts) || []).forEach(function (x) {
+      ((d && d.zeros) || []).forEach(function (x) {
         var c = byId[x.track + ":" + x.id];
-        if (!c || typeof x.index !== "number") return;
-        b[boostKey(seqId, c)] = x.index; c.ampIndex = x.index;
-        if (!x.error) { c.boost = x.db; c.boostLast = x.last; }
+        if (c && !x.error) c.ampDb = 0;
       });
       ((d && d.limits) || []).forEach(function (x) {
         var c = byId[x.track + ":" + x.id];
         if (!c || typeof x.index !== "number") return;
         b[limitKey(seqId, c)] = x.index; c.hlIndex = x.index; c.lim = true;
-        if (x.after === false) c.limitBefore = true;
+        if (!x.error && typeof x.boost === "number") c.boost = x.boost;
       });
       saveBoosts(b);
       if (!r.ok) throw new Error("[apply] " + r.error + (d && d.bad ? " " + d.bad.slice(0, 5).join("; ") : ""));
@@ -252,7 +263,7 @@ module.exports = function (api) {
       got.forEach(function (c) { var s = byId[c.track + ":" + c.id]; if (s) c.lim = s.lim; });
       var fix = got.filter(function (c) { return c.loudness !== null && Math.abs(fixBy(c)) > 1 && !c.edge; }).map(function (c) {
         var s = byId[c.track + ":" + c.id] || c;
-        return correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta, boost: s.boost, ampIndex: s.ampIndex, hlIndex: s.hlIndex }, fixBy(c));
+        return correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta, boost: s.boost, ampIndex: s.ampIndex, ampDb: s.ampDb, hlIndex: s.hlIndex }, fixBy(c));
       });
       if (!fix.length) return got;
       return apply(fix).then(function () { return check(t, dir, name + "-final", tracks, plan); });
@@ -313,8 +324,9 @@ module.exports = function (api) {
         return { track: c.track, a: c.a, id: c.id, note: "boosted +" + c.boost.toFixed(1) + " dB" + (c.short_by ? ", still " + c.short_by + " dB short" : "") };
       }));
       report.needGain = report.needGain.concat(r.plan.filter(function (c) { return c.short_by > 0; }));
-      report.limited = report.limited.concat(r.plan.filter(function (c) { var s = byId[c.track + ":" + c.id]; return c.action === "set" && s && s.lim; }).map(function (c) {
-        return { track: c.track, a: c.a, id: c.id, limitBy: c.limitBy, before: !!(byId[c.track + ":" + c.id] || {}).limitBefore };
+      // Limited: lines whose loudest words the limiter takes down (with the limiter ticked).
+      report.limited = report.limited.concat(r.plan.filter(function (c) { return c.action === "set" && c.limit; }).map(function (c) {
+        return { track: c.track, a: c.a, id: c.id, limitBy: c.limitBy };
       }));
       report.outside = report.outside.concat(r.outside);
       report.clipping = report.clipping.concat(r.clipping || []);
@@ -367,7 +379,7 @@ module.exports = function (api) {
     }).then(function () {
       report.checks = checks; report.ignored = ignored;
       var edges = report.levelled.filter(function (c) { return c.edge; }).length;
-      return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Amplify" + (LIMIT ? ", " + report.limited.length + " with a Hard Limiter at " + PEAK_MAX + " dB for their loudest words" : "") + "), " + report.needGain.length + " need gain, " + checks.length +
+      return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Hard Limiter Input Boost" + (LIMIT ? ", " + report.limited.length + " with a Hard Limiter at " + PEAK_MAX + " dB for their loudest words" : "") + "), " + report.needGain.length + " need gain, " + checks.length +
         " to check (" + report.noSpeech.length + " with no clear speech, left as they were), " + ignored + " with no speech ignored, " + report.outside.length +
         " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ". Nothing saved.");
     });

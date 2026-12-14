@@ -125,7 +125,8 @@ function make(opts) {
       if (tr.isMuted()) continue;
       for (var i = 0; i < tr.clips.numItems; i++) {
         var it = tr.clips[i]; if (it.disabled) continue;
-        var g = Math.pow(10, (it._gain + it._ampDb().reduce(function (a, b) { return a + b; }, 0)) / 20);
+        // opts.deadAmplify: Amplify does nothing to the sound, as in Lee's Ep 3 renders (14 Dec 2026).
+        var g = Math.pow(10, (it._gain + (opts.deadAmplify ? 0 : it._ampDb().reduce(function (a, b) { return a + b; }, 0))) / 20);
         var s0 = Math.round(it.start.seconds * SR) - off, src = it._source;
         // Hard Limiters (not bypassed): Input Boost then a brick wall at Maximum Amplitude with a
         // 50 ms release, so no sample passes it. Volume comes before (as Sound Pass measured).
