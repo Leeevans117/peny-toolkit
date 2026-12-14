@@ -169,6 +169,37 @@ test("lines cut together at different levels: all within 1 dB of -20, no cut jum
   } finally { process.env.HOME = REAL_HOME; }
 });
 
+// Lee, 14 Dec 2026 22:47 ("level discrepancy... fix this"), at -14: lines with loud words stayed at
+// -18..-20 under a -1 dBFS ceiling. The gentle limiter (default on, 4 dB at most) brings them up.
+test("at -14 with the gentle limiter (default on): lines cut together match within 2 dB, peaks -1", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 400000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue gentle "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    var srcs = [decode(TONY_A), decode(CHRIS_LONG), scale(decode(TONY_B), -6), decode(LAURA)], at = 1, cl = [];
+    srcs.forEach(function (x, k) { cl.push({ name: "g" + k + ".wav", start: at, source: x }); at += x.length / F.SR; });
+    t.push({ name: "IV", clips: cl });
+    var h = F.load({ name: "Ep 1", layout: t, deadAmplify: true });
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r = await mod.actions.run({ tracks: "A5", target: -14, gentleLimit: true, ame: false });
+    assert.equal(r.ok, true, r.error);
+    var copy = h.P.project.activeSequence, tr = copy.audioTracks[4].clips, got = [];
+    var wav = path.join(home, "g.wav");
+    await h.evalSkill({ action: "render", tracks: [4], path: wav, range: null });
+    for (var j = 0; j < tr.numItems; j++) got.push({ a: tr[j].start.seconds, b: tr[j].end.seconds, track: 4, id: String(j) });
+    var m = JSON.parse(cp.execFileSync("python3", [path.join(SKILL, "analyse.py")], { input: JSON.stringify({ mode: "check", wav: wav, ffmpeg: FFMPEG, clips: got }) }).toString());
+    var L = m.map(function (c) { return c.loudness; });
+    console.log("gentle -14: " + JSON.stringify(L) + " peaks " + JSON.stringify(m.map(function (c) { return c.peak; })) + " limiters " + JSON.stringify([0, 1, 2, 3].map(function (q) { return tr[q]._hl(); })));
+    L.forEach(function (x, k) { assert.ok(Math.abs(x + 14) <= 1.6, "line " + k + " " + x); });
+    for (var k = 1; k < L.length; k++) assert.ok(Math.abs(L[k] - L[k - 1]) <= 2.05, "jump at cut " + k + ": " + L[k - 1] + " -> " + L[k]);
+    m.forEach(function (c, k) { assert.ok(c.peak <= -0.9, "line " + k + " peak " + c.peak); });
+    for (var q = 0; q < tr.numItems; q++) tr[q]._hl().forEach(function (x) { assert.equal(x.max, -1); });
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
 // A copy levelled before this change has an Amplify of ours (which did nothing in Lee's renders):
 // the re-run sets it to 0 dB and boosts with the Hard Limiter instead, so the line reaches target.
 test("old Amplify of ours from an earlier run: set to 0 dB, the Hard Limiter boosts instead and the line reaches -20", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
