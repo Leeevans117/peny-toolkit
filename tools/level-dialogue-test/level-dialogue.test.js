@@ -327,6 +327,68 @@ test("Dialogue peaks up to: 0 dBFS lifts a short line a loud word held under -16
   } finally { process.env.HOME = REAL_HOME; }
 });
 
+test("Dialogue limiter: lines a loud word held under -16 reach it, one Hard Limiter at -1 after the Amplify; re-run adds none", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue limit "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  function lay() {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    t.push({ name: "Tony", clips: [{ name: "tony.wav", start: 1, source: scale(decode([TONY_DIR, 241.48, 2.4]), 9) }] });   // A5: short, loud word
+    t.push({ name: "Laura", clips: [{ name: "laura.wav", start: 5, source: decode(LAURA) }] });                            // A6: needs Amplify too
+    t.push({ name: "Chris", clips: [{ name: "chris.wav", start: 9, source: decode(CHRIS_LONG) }] });                        // A7: long, phrase keys
+    return t;
+  }
+  function measureNow(h, t, a, b) {
+    var wav = path.join(home, "now-" + t + "-" + Date.now() + ".wav");
+    return h.evalSkill({ action: "render", tracks: [t], path: wav, range: null }).then(function () {
+      return JSON.parse(cp.execFileSync("python3", [path.join(SKILL, "analyse.py")], { input: JSON.stringify({ mode: "check", wav: wav, ffmpeg: FFMPEG, clips: [{ a: a, b: b, track: t, id: "x" }] }) }).toString())[0];
+    });
+  }
+  async function go(h, limit) {
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r = await mod.actions.run({ tracks: "A5-A7", target: -16, limit: limit, ame: false });
+    assert.equal(r.ok, true, r.error);
+    return r;
+  }
+  try {
+    var h = F.load({ name: "Ep 1", layout: lay() });
+    var r = await go(h, true);
+    console.log("  " + r.summary);
+    var copy = h.P.project.activeSequence;
+    var tony = await measureNow(h, 4, 1, 3.4), laura = await measureNow(h, 5, 5, 7.04), chris = await measureNow(h, 6, 9, 25.84);
+    console.log("  Tony " + tony.loudness + " LUFS / " + tony.peak + " dBFS, Laura " + laura.loudness + " / " + laura.peak + ", Chris " + chris.loudness + " / " + chris.peak);
+    console.log("  limiters: " + JSON.stringify([4, 5, 6].map(function (t) { return clipOn(copy, t)._hl(); })) + " amps " + JSON.stringify([4, 5, 6].map(function (t) { return clipOn(copy, t)._ampDb(); })));
+    assert.ok(Math.abs(tony.loudness + 16) <= 1, "Tony reaches -16: " + tony.loudness);
+    [tony, laura, chris].forEach(function (x) { assert.ok(x.peak <= -0.9, "never past -1 dBFS: " + x.peak); });
+    var th = clipOn(copy, 4)._hl();
+    assert.equal(th.length, 1); assert.equal(th[0].max, -1); assert.equal(th[0].boost, 0); assert.equal(th[0].bypass, false);
+    // Laura: Amplify first, then the limiter.
+    var lh = clipOn(copy, 5)._hl(), la = clipOn(copy, 5).components;
+    if (lh.length) {
+      var ampAt = -1; for (var i = 0; i < la.numItems; i++) if (la[i].displayName === "Amplify") ampAt = i;
+      assert.ok(lh[0].at > ampAt, "limiter after the Amplify");
+    }
+    var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    assert.ok(rep.limited.length >= 1, JSON.stringify(rep.limited));
+    assert.match(r.summary, /with a Hard Limiter at -1 dB for their loudest words/);
+    // Re-run on the copy: no second limiter or Amplify, still on target.
+    var r2 = await go(h, true);
+    var copy2 = h.P.project.activeSequence;
+    assert.equal(copy2, copy, "same copy");
+    [4, 5, 6].forEach(function (t) { assert.ok(clipOn(copy2, t)._hl().length <= 1, "one limiter at most"); assert.ok(clipOn(copy2, t)._ampDb().length <= 1, "one Amplify at most"); });
+    var tony2 = await measureNow(h, 4, 1, 3.4);
+    assert.ok(Math.abs(tony2.loudness + 16) <= 1, "still on target: " + tony2.loudness);
+    // Limiter off (as before): no limiter added, Tony held by the -1 dBFS ceiling.
+    var h3 = F.load({ name: "Ep 1", layout: lay() });
+    await go(h3, false);
+    var t3 = await measureNow(h3, 4, 1, 3.4);
+    assert.deepEqual(clipOn(h3.P.project.activeSequence, 4)._hl(), []);
+    assert.ok(t3.loudness < -17.5, "held under: " + t3.loudness);
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
 test("Level marked clips: runs (it used to stop at once on a missing setting)", async function () {
   delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
   var calls = [], mod = require(path.join(SKILL, "panel.js"))({ evalSkill: function (p) { calls.push(p.action); return Promise.resolve({ ok: true, details: { markers: [] } }); }, skillDir: SKILL, status: function () {}, log: function () {} });

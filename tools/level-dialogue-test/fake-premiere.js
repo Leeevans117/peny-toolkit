@@ -41,6 +41,12 @@ function make(opts) {
   function amplify(owner, db) {
     return component(owner, "Amplify", [param(owner, "Bypass", false), param(owner, "Left", 2 / 3 + db / 144), param(owner, "Right", 2 / 3 + db / 144), param(owner, "Link Sliders", true)]);
   }
+  // Hard Limiter as Premiere lists it (Bypass first; Input Boost 2/3 = 0 dB, 150 dB per unit;
+  // Maximum Amplitude 1 = 0 dB, 100 dB per unit).
+  function limiter(owner) {
+    return component(owner, "Hard Limiter", [param(owner, "Bypass", false), param(owner, "Maximum Amplitude", 1), param(owner, "Input Boost", 2 / 3),
+      param(owner, "Look-Ahead Time", 0.5), param(owner, "Release Time", 0.5)]);
+  }
   function clip(c) {
     var id = nextId++, it = { name: c.name, nodeId: "n" + id, start: time(c.start), end: time(c.start + c.source.length / SR), inPoint: time(c["in"] || 0),
       disabled: !!c.disabled, _gain: c.gain || 0, _source: c.source };
@@ -50,11 +56,19 @@ function make(opts) {
     it.components = list(comps, "numItems");
     it._level = lv;
     it._addEffect = function (name) {
-      if (name !== "Amplify") throw new Error("fake has no " + name);
+      if (name !== "Amplify" && name !== "Hard Limiter") throw new Error("fake has no " + name);
       var all = []; for (var i = 0; i < it.components.numItems; i++) all.push(it.components[i]);
-      all.push(amplify(c.name, 0));
+      all.push(name === "Amplify" ? amplify(c.name, 0) : limiter(c.name));
       it.components = list(all, "numItems");
       mut(c.name + " addAudioEffect " + name);
+    };
+    it._hl = function () { // every Hard Limiter, in order: {max dB, boost dB, bypass}
+      var out = [];
+      for (var i = 0; i < it.components.numItems; i++) if (it.components[i].displayName === "Hard Limiter") {
+        var ps = it.components[i].properties;
+        out.push({ max: Math.round((ps[1]._value - 1) * 100 * 100) / 100, boost: Math.round((ps[2]._value - 2 / 3) * 150 * 100) / 100, bypass: !!ps[0]._value, at: i });
+      }
+      return out;
     };
     it._ampDb = function () { // every Amplify, in order
       var out = [];
@@ -113,9 +127,20 @@ function make(opts) {
         var it = tr.clips[i]; if (it.disabled) continue;
         var g = Math.pow(10, (it._gain + it._ampDb().reduce(function (a, b) { return a + b; }, 0)) / 20);
         var s0 = Math.round(it.start.seconds * SR) - off, src = it._source;
+        // Hard Limiters (not bypassed): Input Boost then a brick wall at Maximum Amplitude with a
+        // 50 ms release, so no sample passes it. Volume comes before (as Sound Pass measured).
+        var hl = it._hl().filter(function (h) { return !h.bypass; }), rel = Math.exp(-1 / (0.05 * SR));
+        var env = hl.map(function () { return 1; });
         for (var k = Math.max(0, -s0); k < src.length && s0 + k < n; k++) {
           var lvl = it._level.at(it.inPoint.seconds + k / SR); // raw, 1 = +15 dB
-          mix[s0 + k] += src[k] * g * lvl / raw(0);
+          var y = src[k] * g * lvl / raw(0);
+          for (var h = 0; h < hl.length; h++) {
+            y *= Math.pow(10, hl[h].boost / 20);
+            var ceil = Math.pow(10, hl[h].max / 20), need = Math.abs(y) > ceil ? ceil / Math.abs(y) : 1;
+            env[h] = Math.min(need, 1 - (1 - env[h]) * rel);
+            y *= env[h];
+          }
+          mix[s0 + k] += y;
         }
       }
     }
@@ -163,7 +188,7 @@ function make(opts) {
     }
   };
   var qe = { project: {
-    getAudioEffectByName: function (n) { return n === "Amplify" ? { name: n } : null; },
+    getAudioEffectByName: function (n) { return n === "Amplify" || n === "Hard Limiter" ? { name: n } : null; },
     getActiveSequence: function () {
       var s = project.activeSequence;
       return { name: s.name, getAudioTrackAt: function (t) {

@@ -61,14 +61,20 @@ var DEFAULT_TARGET = -16, TARGET = DEFAULT_TARGET, BOOST_MAX = 24, OFF = 1.5; //
 // Measured 14 Dec 2026: speech lines peak 15-18 dB over their speech loudness, so at -16 LUFS a
 // -1 dBFS ceiling holds many short lines 1-3 dB short of the target.
 var DEFAULT_PEAK = -1, PEAK_MAX = DEFAULT_PEAK;
-function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > PEAK_MAX - 0.6); }
-function fixBy(c) { return Math.min(TARGET - c.loudness, PEAK_MAX - c.peak); }
+// Dialogue limiter (Lee, 14 Dec 2026, "go for it"): with LIMIT on, a line is levelled to TARGET even
+// when a loud word would pass PEAK_MAX, by up to LIMIT_MAX dB (as analyse.py), and that clip gets one
+// Hard Limiter of ours at PEAK_MAX. byId clips with lim set have it (their renders are after it).
+var LIMIT = false, LIMIT_MAX = 6;
+function ceilingOf(c) { return PEAK_MAX + (LIMIT && c && c.lim ? LIMIT_MAX : 0); }
+function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > ceilingOf(c) - 0.6); }
+function fixBy(c) { return Math.min(TARGET - c.loudness, ceilingOf(c) - c.peak); }
 
 // Which Amplify on a clip is ours (the boost for clips too quiet for Volume's +15 dB):
 // remembered per copy, track and clip start, so a re-run moves the same Amplify rather than
 // adding another. Lee's own Amplify effects are never touched.
 var BOOST_FILE = path.join(os.homedir(), ".peny-toolkit", "level-dialogue-boosts.json");
 function boostKey(seqId, c) { return seqId + ":" + c.track + ":" + c.ticks; }
+function limitKey(seqId, c) { return boostKey(seqId, c) + ":hl"; }
 function readBoosts() { try { return JSON.parse(fs.readFileSync(BOOST_FILE, "utf-8")); } catch (e) { return {}; } }
 function saveBoosts(b) {
   try { fs.mkdirSync(path.dirname(BOOST_FILE), { recursive: true }); fs.writeFileSync(BOOST_FILE, JSON.stringify(b, null, 1)); } catch (e) {}
@@ -81,6 +87,9 @@ function ourBoosts(seqId, clips) {
     var ok = typeof i === "number" && c.amps && i < c.amps.length && c.amps[i] !== null;
     c.ampIndex = ok ? i : -1;
     c.boost = ok ? c.amps[i] : 0;
+    var h = b[limitKey(seqId, c)];
+    c.hlIndex = typeof h === "number" && c.hls && h < c.hls.length ? h : -1;
+    c.lim = c.hlIndex >= 0;
   });
 }
 // A whole-clip correction (dB) shared between Volume and our boost, as analyse.split does.
@@ -90,7 +99,8 @@ function correction(c, want) {
   if (want < 0 && b > 0) { nb = Math.max(0, b + want); want -= nb - b; }
   dv = Math.max(-6, Math.min(want, 15 - v, 6));
   var rest = Math.min(want, 6) - dv;
-  if (rest > 0.05 && b + rest > 0.1) nb = Math.min(BOOST_MAX, b + rest);
+  // A clip with our limiter and no Amplify of ours: a new Amplify would sit after the limiter.
+  if (rest > 0.05 && b + rest > 0.1 && !(c.hlIndex >= 0 && c.ampIndex < 0)) nb = Math.min(BOOST_MAX, b + rest);
   var out = { track: c.track, id: c.id, delta: Math.round(dv * 100) / 100, keys: [] };
   if (Math.abs(nb - b) > 0.01) out.boost = { db: Math.round(nb * 100) / 100, index: c.ampIndex };
   return out;
@@ -134,9 +144,11 @@ module.exports = function (api) {
       });
       // The render of In to Out starts at In: clip times move by In and back.
       var off = range ? range.a : 0;
-      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, target: TARGET, peakMax: PEAK_MAX, clips: clips.map(function (c) {
+      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, target: TARGET, peakMax: PEAK_MAX, limit: LIMIT, clips: clips.map(function (c) {
         var x = {}; for (var k in c) if (c.hasOwnProperty(k)) x[k] = c[k];
-        x.a = c.a - off; x.b = c.b - off; return x;
+        x.a = c.a - off; x.b = c.b - off;
+        if (c.hlIndex >= 0) x.noNewBoost = true;
+        return x;
       }) }));
     }).then(function (out) { var off = range ? range.a : 0; out.forEach(function (c) { c.a += off; c.b += off; }); return out; });
   }
@@ -185,6 +197,9 @@ module.exports = function (api) {
       // Crossing In or Out: keys are relative to the part inside; the jsx wants them from the clip's start.
       if (c.edge) { ch.range = [c.a, c.b]; ch.keys = (c.keys || []).map(function (k) { return [Math.round((k[0] + c.a - c.edge.a) * 1000) / 1000, k[1]]; }); return ch; }
       if (c.boost !== null && c.boost !== undefined && (c.ampIndex >= 0 || c.boost > 0)) ch.boost = { db: c.boost, index: c.ampIndex };
+      var s = byId[c.track + ":" + c.id] || c;
+      // Our limiter: added where the plan asks for one, kept at the ceiling where there is one already.
+      if (c.limit || s.hlIndex >= 0) ch.limit = { index: s.hlIndex >= 0 ? s.hlIndex : -1, max: PEAK_MAX };
       return ch;
     });
   }
@@ -200,6 +215,12 @@ module.exports = function (api) {
         if (!c || typeof x.index !== "number") return;
         b[boostKey(seqId, c)] = x.index; c.ampIndex = x.index;
         if (!x.error) { c.boost = x.db; c.boostLast = x.last; }
+      });
+      ((d && d.limits) || []).forEach(function (x) {
+        var c = byId[x.track + ":" + x.id];
+        if (!c || typeof x.index !== "number") return;
+        b[limitKey(seqId, c)] = x.index; c.hlIndex = x.index; c.lim = true;
+        if (x.after === false) c.limitBefore = true;
       });
       saveBoosts(b);
       if (!r.ok) throw new Error("[apply] " + r.error + (d && d.bad ? " " + d.bad.slice(0, 5).join("; ") : ""));
@@ -225,13 +246,15 @@ module.exports = function (api) {
       // Speech loudness off by more than 1 dB in the render (boost, pan, overlaps): the whole
       // clip moves once. Peaks never move a clip.
       // A clip crossing In or Out is not corrected as a whole (that would move it outside the range).
+      got.forEach(function (c) { var s = byId[c.track + ":" + c.id]; if (s) c.lim = s.lim; });
       var fix = got.filter(function (c) { return c.loudness !== null && Math.abs(fixBy(c)) > 1 && !c.edge; }).map(function (c) {
         var s = byId[c.track + ":" + c.id] || c;
-        return correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta, boost: s.boost, ampIndex: s.ampIndex }, fixBy(c));
+        return correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta, boost: s.boost, ampIndex: s.ampIndex, hlIndex: s.hlIndex }, fixBy(c));
       });
       if (!fix.length) return got;
       return apply(fix).then(function () { return check(t, dir, name + "-final", tracks, plan); });
     }).then(function (got) {
+      got.forEach(function (c) { var s = byId[c.track + ":" + c.id]; if (s) c.lim = s.lim; });
       left = got.filter(outside);
       return { plan: plan, outside: left, clipping: got.filter(function (c) { return c.peak !== null && c.peak > PEAK_MAX + 0.1; }) };
     });
@@ -273,20 +296,23 @@ module.exports = function (api) {
     var tg = targetOf(params.target), pk = peakOf(params.peakMax);
     if (tg === null) return Promise.resolve({ ok: false, error: "Target loudness \"" + params.target + "\" not understood (-30 to -6 LUFS, e.g. -16). Nothing was changed." });
     if (pk === null) return Promise.resolve({ ok: false, error: "Dialogue peaks up to \"" + params.peakMax + "\" not understood (-6 to 0 dBFS, e.g. 0). Nothing was changed." });
-    TARGET = tg; PEAK_MAX = pk;
+    TARGET = tg; PEAK_MAX = pk; LIMIT = params.limit === true;
     useAme = params.ame !== false; lock = null; renderLog = [];
     var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = params.onlyListed ? [] : parseTracks(params.check, "A18, A19"), dir;
     // "Only the dialogue tracks listed" (Lee, 12 Dec 20:51): the mixed tracks are skipped, so
     // none of their one-track renders runs and nothing on them changes.
     say = typeof params.onStatus === "function" ? params.onStatus : api.status;
     range = null;
-    var voice, spoken = [], checks = [], ignored = 0, report = { levelled: [], boosted: [], needGain: [], outside: [], clipping: [], noSpeech: [] };
+    var voice, spoken = [], checks = [], ignored = 0, report = { levelled: [], boosted: [], limited: [], needGain: [], outside: [], clipping: [], noSpeech: [] };
     function take(r) {
       report.levelled = report.levelled.concat(r.plan.filter(function (c) { return c.action === "set"; }));
       report.boosted = report.boosted.concat(r.plan.filter(function (c) { return c.action === "set" && c.boost > 0; }).map(function (c) {
         return { track: c.track, a: c.a, id: c.id, note: "boosted +" + c.boost.toFixed(1) + " dB" + (c.short_by ? ", still " + c.short_by + " dB short" : "") };
       }));
       report.needGain = report.needGain.concat(r.plan.filter(function (c) { return c.short_by > 0; }));
+      report.limited = report.limited.concat(r.plan.filter(function (c) { var s = byId[c.track + ":" + c.id]; return c.action === "set" && s && s.lim; }).map(function (c) {
+        return { track: c.track, a: c.a, id: c.id, limitBy: c.limitBy, before: !!(byId[c.track + ":" + c.id] || {}).limitBefore };
+      }));
       report.outside = report.outside.concat(r.outside);
       report.clipping = report.clipping.concat(r.clipping || []);
       // No speech found in the clip: left as it was, marked for a listen.
@@ -338,7 +364,7 @@ module.exports = function (api) {
     }).then(function () {
       report.checks = checks; report.ignored = ignored;
       var edges = report.levelled.filter(function (c) { return c.edge; }).length;
-      return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Amplify), " + report.needGain.length + " need gain, " + checks.length +
+      return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Amplify" + (LIMIT ? ", " + report.limited.length + " with a Hard Limiter at " + PEAK_MAX + " dB for their loudest words" : "") + "), " + report.needGain.length + " need gain, " + checks.length +
         " to check (" + report.noSpeech.length + " with no clear speech, left as they were), " + ignored + " with no speech ignored, " + report.outside.length +
         " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ". Nothing saved.");
     });
@@ -346,7 +372,7 @@ module.exports = function (api) {
 
   // Second button: marked clips whose Audio Gain has gone up since they were marked.
   function marked(params) {
-    TARGET = DEFAULT_TARGET; PEAK_MAX = DEFAULT_PEAK;
+    TARGET = DEFAULT_TARGET; PEAK_MAX = DEFAULT_PEAK; LIMIT = false;
     useAme = params.ame !== false; lock = null; renderLog = [];
     var t = tools(), dir = workDir(), todo = [], waiting = [], markers;
     range = null; say = api.status;

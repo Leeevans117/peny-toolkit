@@ -70,13 +70,14 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
     if (!ps.length) return null;
     return ps[0].isTimeVarying() ? null : ampDb(ps[0].getValue());
   }
-  // Adds an Amplify through QE, matched by track and start ticks (as Sound Pass).
-  function addAmp(track, item) {
+  // Adds an audio effect (Amplify, Hard Limiter) through QE, matched by track and start ticks (as Sound Pass).
+  function addAmp(track, item) { return addFx(track, item, AMP); }
+  function addFx(track, item, name) {
     try { app.enableQE(); } catch (e0) { return "QE not available"; }
     var qs = qe.project.getActiveSequence();
     if (!qs || String(qs.name) !== String(seq.name)) return "QE active sequence is not " + seq.name;
-    var fx = qe.project.getAudioEffectByName(AMP);
-    if (!fx) return "QE has no audio effect named " + AMP;
+    var fx = qe.project.getAudioEffectByName(name);
+    if (!fx) return "QE has no audio effect named " + name;
     var qt = qs.getAudioTrackAt(track), want = String(item.start.ticks);
     for (var i = 0; i < qt.numItems; i++) {
       var qi = qt.getItemAt(i);
@@ -105,6 +106,61 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
       if (Math.abs(ps[k].getValue() - want) > 1e-3) return { error: AMP + " did not read back (" + ampDb(ps[k].getValue()) + " dB)", index: index };
     }
     return { index: index, db: ampDb(ps[0].getValue()), added: added, last: index === amps(byNode(track, id)).length - 1 };
+  }
+  // Dialogue limiter (Lee, 14 Dec 2026): one Hard Limiter of ours on a clip whose loud words would
+  // pass the ceiling once its speech is at the target. Input Boost 0, Maximum Amplitude at the
+  // ceiling, so it only takes those words down. Values as Sound Pass / Master for YouTube measured
+  // by render: Input Boost dB = (v - 2/3) x 150, Maximum Amplitude dB = (v - 1) x 100; property 0
+  // is Bypass. Added with QE after the clip's other effects, so after our Amplify.
+  var HL = "Hard Limiter";
+  function hls(it) {
+    var out = [];
+    for (var i = 0; i < it.components.numItems; i++) if (String(it.components[i].displayName) === HL) out.push(it.components[i]);
+    return out;
+  }
+  function hlProp(comp, name) {
+    for (var i = 0; i < comp.properties.numItems; i++) if (String(comp.properties[i].displayName) === name) return comp.properties[i];
+    return null;
+  }
+  function hlInfo(comp) {
+    var mx = hlProp(comp, "Maximum Amplitude"), bo = hlProp(comp, "Input Boost");
+    try {
+      return { max: mx ? Math.round((Number(mx.getValue()) - 1) * 100 * 100) / 100 : null, boost: bo ? Math.round((Number(bo.getValue()) - 2 / 3) * 150 * 100) / 100 : null,
+        bypass: comp.properties.numItems ? !!comp.properties[0].getValue() : null };
+    } catch (e) { return { max: null, boost: null, bypass: null }; }
+  }
+  // Our limiter (index-th Hard Limiter on the clip, or a new one when index < 0) at maxDb.
+  // -> {index, max, added, after: true when it comes after every Amplify} or {error}
+  function setLimiter(track, id, index, maxDb) {
+    var it = byNode(track, id);
+    if (!it) return { error: "clip not found" };
+    var list = hls(it), comp = index >= 0 && index < list.length ? list[index] : null, added = false;
+    if (!comp) {
+      var before = list.length, err = addFx(track, it, HL);
+      it = byNode(track, id);
+      list = it ? hls(it) : [];
+      if (list.length !== before + 1) return { error: err || HL + " did not appear" };
+      comp = list[list.length - 1]; index = list.length - 1; added = true;
+    }
+    var bo = hlProp(comp, "Input Boost"), mx = hlProp(comp, "Maximum Amplitude");
+    if (!bo || !mx) return { error: HL + " has no Input Boost / Maximum Amplitude", index: index };
+    var wantB = 2 / 3, wantM = 1 + maxDb / 100;
+    if (bo.isTimeVarying()) bo.setTimeVarying(false);
+    if (mx.isTimeVarying()) mx.setTimeVarying(false);
+    bo.setValue(wantB, true); mx.setValue(wantM, true);
+    try { comp.properties[0].setValue(false, true); } catch (e1) {}
+    if (Math.abs(bo.getValue() - wantB) > 1e-3 || Math.abs(mx.getValue() - wantM) > 1e-3)
+      return { error: HL + " did not read back (Maximum Amplitude " + hlInfo(comp).max + " dB)", index: index };
+    // Where it sits: after every Amplify on the clip, or a later Amplify would boost past it.
+    // (Component objects are counted, not compared: Premiere may hand out a new one each read.)
+    var last = -1, at = -1, seen = 0;
+    it = byNode(track, id);
+    for (var i = 0; i < it.components.numItems; i++) {
+      var n = String(it.components[i].displayName);
+      if (n === AMP) last = i;
+      if (n === HL) { if (seen === index) at = i; seen++; }
+    }
+    return { index: index, max: hlInfo(comp).max, added: added, after: at > last };
   }
   function byNode(track, id) {
     var c = seq.audioTracks[track].clips;
@@ -153,10 +209,11 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
         if (max < -900) continue;
         var gk = g[t + ":" + it.start.ticks];
         if (gk === undefined) noGain++;
-        var am = amps(it), ad = [];
+        var am = amps(it), ad = [], hl = hls(it), hd = [];
         for (var y = 0; y < am.length; y++) ad.push(ampDbOf(am[y]));
+        for (var z = 0; z < hl.length; z++) hd.push(hlInfo(hl[z]));
         clips.push({ track: t, id: String(it.nodeId), ticks: String(it.start.ticks), a: it.start.seconds, b: it.end.seconds, maxv: max, keyed: keyed,
-          gain: gk === undefined ? null : gk, amps: ad });
+          gain: gk === undefined ? null : gk, amps: ad, hls: hd });
       }
     }
     return T.ok(clips.length + " clip(s).", { clips: clips, noGain: noGain, muted: muted, name: String(seq.name), sequenceId: String(seq.sequenceID), tracks: seq.audioTracks.numTracks });
@@ -221,13 +278,19 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
   // Existing keyframes all move by delta, so rides and fades keep their shape. boost sets our
   // Amplify (index: which Amplify on the clip is ours, -1 to add one) before the Volume change.
   if (params.action === "apply") {
-    var bad = [], done = 0, boosts = [];
+    var bad = [], done = 0, boosts = [], limits = [];
     for (var c = 0; c < params.clips.length; c++) {
       var p = params.clips[c];
       if (p.boost) {
         var bo = setBoost(p.track, p.id, p.boost.index, p.boost.db);
         bo.id = p.id; bo.track = p.track; boosts.push(bo);
         if (bo.error) { bad.push(p.id + " boost: " + bo.error); continue; }
+      }
+      // The limiter after the Amplify, so it catches the boosted words.
+      if (p.limit) {
+        var li = setLimiter(p.track, p.id, p.limit.index, p.limit.max);
+        li.id = p.id; li.track = p.track; limits.push(li);
+        if (li.error) { bad.push(p.id + " limiter: " + li.error); continue; }
       }
       var item = byNode(p.track, p.id), level = item ? volume(item) : null;
       if (!level) { bad.push(p.id + " not found"); continue; }
@@ -261,7 +324,7 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
       }
       if (ok) done++; else bad.push(p.id + " did not read back");
     }
-    return bad.length ? T.fail(bad.length + " clip(s) did not take the change.", { bad: bad, boosts: boosts }) : T.ok(done + " clip(s) changed and read back.", { boosts: boosts });
+    return bad.length ? T.fail(bad.length + " clip(s) did not take the change.", { bad: bad, boosts: boosts, limits: limits }) : T.ok(done + " clip(s) changed and read back.", { boosts: boosts, limits: limits });
   }
 
   // In to Out only, a clip crossing In or Out: p.range [a, b] in sequence seconds. Outside it
