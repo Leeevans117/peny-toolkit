@@ -23,6 +23,11 @@ plan(wav, clips) -> per clip:
     never the clip. In a pause of LONG_PAUSE s or more a raise goes back to 0 (room tone is
     never raised); shorter pauses hold, and the ramp to the next value sits in the pause.
   - action 'skip' (silent) or 'nospeech' (no speech found: left as it is, marked to check).
+  - limit (Lee, 14 Dec 2026, "go for it"): with LIMIT on, a loud word no longer holds its line
+    under TARGET. The line is planned with peaks allowed up to PEAK_MAX + LIMIT_MAX, and when a
+    peak would pass PEAK_MAX the clip gets limit=True: the panel gives it one Hard Limiter with
+    Maximum Amplitude at PEAK_MAX, which takes those words back down. Real lines peak 15-18 dB
+    over their speech loudness, so at -16 LUFS that is about 0-3 dB of limiting on the loudest word.
 """
 import json, os, re, subprocess, sys, tempfile
 import numpy as np
@@ -32,6 +37,8 @@ sys.path.insert(0, HERE)
 TARGET, MAXV = -20.0, 15.0     # speech loudness (LUFS, momentary, speech frames only)
 BOOST_MAX = 24.0          # most our Amplify adds (its slider goes to about +48 dB)
 PEAK_MAX = -1.0           # clipping guard only: a phrase whose peak would pass this comes down (that phrase only)
+LIMIT, LIMIT_MAX = False, 6.0   # with LIMIT: peaks may plan up to PEAK_MAX + LIMIT_MAX; a Hard Limiter at PEAK_MAX catches them
+def ceiling(lim=True): return PEAK_MAX + (LIMIT_MAX if LIMIT and lim else 0.0)
 SR, HOP = 16000, 0.1
 FLOOR_PCT, FLOOR_UP, FLOOR_BELOW = 10, 6.0, 12.0
 VOICE, VOICE_SHARE, VOICE_SMOOTH, VAD_MIN = (300.0, 3400.0), 0.5, 5, 0.5
@@ -131,7 +138,7 @@ def phrases(sp):
         else: out.append([k0,k1])
     return out
 
-def ride(ms, base_gain):
+def ride(ms, base_gain, lim=True):
     """[[k0, k1, offset dB]] per phrase, clip speech loudness evened out (see the docstring)."""
     sp,mf,pk=ms['speech'],ms['m'],ms['peak']
     Ls=emean(mf[sp]); out=[]
@@ -140,7 +147,7 @@ def ride(ms, base_gain):
         o=max(-CUT_MAX,min(RAISE_MAX,Ls-Lp))
         if abs(o)<DEADBAND: o=0.0
         p=float(pk[k0:k1][sp[k0:k1]].max())+base_gain+o
-        if p>PEAK_MAX: o-=p-PEAK_MAX        # this phrase only
+        if p>ceiling(lim): o-=p-ceiling(lim)  # this phrase only
         out.append([k0,k1,o])
     # A bit of speech too short to judge on its own takes its neighbour's value.
     for i,r in enumerate(out):
@@ -213,19 +220,29 @@ def plan(wav, clips, ffmpeg='ffmpeg'):
         if sp.sum()*HOP<0.5:
             r.update(action='nospeech',loudness=None,peak=round(float(ms['peak'].max()),1)); out.append(r); continue
         Ls=emean(ms['m'][sp]); want=TARGET-Ls
-        segs=ride(ms,want) if c.get('ride') and b-a>=3 else []
+        # A clip crossing In or Out (noBoost) gets no limiter: it is the whole clip, outside too.
+        lim=not c.get('noBoost')
+        segs=ride(ms,want,lim) if c.get('ride') and b-a>=3 else []
         if segs and max(o for _,_,o in segs)-min(o for _,_,o in segs)<0.05:
             want+=segs[0][2]; segs=[]       # one value throughout: that is just the clip's level
         if not segs:                        # no rides to hold a loud word down: the whole clip stops short
-            want=min(want,PEAK_MAX-float(ms['peak'].max()))
+            want=min(want,ceiling(lim)-float(ms['peak'].max()))
         if abs(want)<CLIP_DEADBAND: want=0.0    # within 1 dB: the clip stays where it is
         up=max([s[2] for s in segs]+[0.0])
         maxv=c.get('maxv',0.0)
-        if c.get('noBoost'):                # In to Out only, clip crossing an edge: Amplify is the whole clip, so Volume only
+        # A clip with our Hard Limiter and no Amplify of ours: a new Amplify would land after the
+        # limiter (QE adds effects at the end; nothing reorders them), so Volume only.
+        nob=c.get('noBoost') or (c.get('noNewBoost') and (c.get('boost') or 0)<=0)
+        if nob:                             # In to Out only, clip crossing an edge: Amplify is the whole clip, so Volume only
             dv=round(min(want,MAXV-up-maxv),2); boost=None; short=round(max(0.0,want-dv),1)
         else: dv,boost,short=split(maxv,c.get('boost') or 0.0,want,MAXV-up)
         base=maxv+dv
         keys=keys_for(segs,b-a,base)
+        # Highest peak the change gives (each phrase at its own value): over PEAK_MAX -> limiter.
+        got=dv+(boost if boost is not None else (c.get('boost') or 0.0))-(c.get('boost') or 0.0)
+        pk=ms['peak']
+        proj=max([float(pk[k0:k1].max())+got+o for k0,k1,o in segs]+([float(pk.max())+got] if not segs else []))
+        if LIMIT and lim and proj>PEAK_MAX+0.05: r['limit']=True; r['limitBy']=round(proj-PEAK_MAX,1)
         r.update(action='set',loudness=round(Ls,1),peak=round(float(ms['peak'].max()),1),want=round(want,2),
                  delta=dv,boost=boost,keys=keys,phrases=len(segs))
         if short>0: r['short_by']=short
@@ -247,6 +264,7 @@ if __name__=='__main__':
     if j.get('target') is not None: TARGET=float(j['target'])
     # "Dialogue peaks up to" box (combined button, 14 Dec 2026).
     if j.get('peakMax') is not None: PEAK_MAX=float(j['peakMax'])
+    if j.get('limit'): LIMIT=True
     if j['mode']=='plan': out=plan(j['wav'],j['clips'],ff)
     elif j['mode']=='speech':
         import speech
