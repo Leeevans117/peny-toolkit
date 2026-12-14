@@ -61,6 +61,11 @@ module.exports = function (api) {
     // "Duck music" tickbox (Lee, 14 Dec 2026 19:16: "can we add an option to just level dialogue"):
     // unticked, the button levels the dialogue and leaves the music alone.
     var duckOn = params.duck !== false;
+    // "Level dialogue" tickbox (Lee, 14 Dec 2026 23:54: "Create duck music only too"): unticked,
+    // the dialogue is left alone and only the music is ducked (Duck Music's own copy of the front
+    // sequence), under the same dialogue tracks.
+    var levelOn = params.level !== false;
+    if (!levelOn && !duckOn) bad = "Level dialogue and Duck music are both unticked, so there is nothing to do.";
     if (!bad && duckOn) {
       var mus = P.trackSet(params.musicTracks && String(params.musicTracks).trim() ? params.musicTracks : "A1-A4"), dl = P.trackSet(dlgTracks), both = [];
       for (var k in dl) if (dl.hasOwnProperty(k) && mus && mus[k]) both.push("A" + (+k + 1));
@@ -68,7 +73,7 @@ module.exports = function (api) {
     }
     [["target", "Dialogue target loudness", -30, -6], ["peakMax", "Dialogue peaks up to", -12, 0], ["dipDb", "Music under dialogue", -60, 0], ["downRamp", "Fade down", 0, 5], ["fadeInto", "Fade down ends into the line", 0, 5], ["upRamp", "Fade up", 0, 5], ["upDelay", "Fade up starts after the line", 0, 5], ["gapBump", "Short gap rise", 0, 60], ["gapFull", "Full rise if gap at least", 0, 30]].forEach(function (x) {
       var v = params[x[0]];
-      if (bad || v === undefined || (!duckOn && x[0] !== "target" && x[0] !== "peakMax") || v === null || String(v).trim() === "") return;
+      if (bad || v === undefined || (!duckOn && x[0] !== "target" && x[0] !== "peakMax") || (!levelOn && (x[0] === "target" || x[0] === "peakMax")) || v === null || String(v).trim() === "") return;
       var n = parseFloat(String(v).replace(/dB|s$/ig, ""));
       if (isNaN(n) || n < x[2] || n > x[3]) bad = x[1] + " \"" + v + "\" not understood (" + x[2] + " to " + x[3] + ").";
     });
@@ -86,14 +91,16 @@ module.exports = function (api) {
         range = { a: rr.details.a, b: rr.details.b, set: true };
       }
       var secs = range ? range.b - range.a : (rr && rr.ok && rr.details && rr.details.end > 0 ? rr.details.end : 600);
-      task = new StepTask({ title: "Level dialogue + duck music", steps: duckOn ? STEPS : STEPS.slice(0, 1), size: Math.max(1, Math.round(secs / 60 * renderCount(params) * 10) / 10), defaults: DEFAULTS,
+      task = new StepTask({ title: "Level dialogue + duck music", steps: !levelOn ? STEPS.slice(1) : duckOn ? STEPS : STEPS.slice(0, 1), size: levelOn ? Math.max(1, Math.round(secs / 60 * renderCount(params) * 10) / 10) : 1, defaults: DEFAULTS,
         historyFile: path.join(os.homedir(), ".peny-toolkit", "dialogue-and-music-eta2.json"), onProgress: api.progress || function () {} });
+      if (!levelOn) return null;
       task.step("level2");
       say("Levelling dialogue" + (range ? " between In " + fmt(range.a) + " and Out " + fmt(range.b) : "") + "…");
       return api.skillAction("level-dialogue", "run", { tracks: dlgTracks, target: params.target, peakMax: params.peakMax, limit: params.gentleLimit !== undefined ? params.gentleLimit !== false : params.limit !== false, zeroBase: params.zeroBase !== false, sharedBoost: params.sharedBoost !== false, check: params.check, onlyListed: params.onlyListed !== false, ame: params.ame !== false, inOut: !!range, range: range,
         onStatus: function (t) { say("Levelling dialogue: " + t); } });
     }).then(function (r) {
       dlg = r;
+      if (!levelOn) return;
       if (!r || !r.ok) throw new Error("Level dialogue stopped, so the music was not touched. " + (r && r.error ? r.error : ""));
       if (!duckOn) return;
       // Duck Music works on the sequence in front: the copy Level Dialogue levelled goes back in
@@ -105,14 +112,14 @@ module.exports = function (api) {
       });
     }).then(function () {
       if (!duckOn) return null;
-      say("Dialogue levelled. Ducking music (don't switch sequences for this short step)…");
+      say((levelOn ? "Dialogue levelled. " : "") + "Ducking music (don't switch sequences for this short step)…");
       return api.skillAction("music-duck", "run", { musicTracks: params.musicTracks, dialogueTracks: dlgTracks, dipDb: params.dipDb, downRamp: params.downRamp, fadeInto: params.fadeInto, upRamp: params.upRamp, upDelay: params.upDelay, gapBump: params.gapBump, gapFull: params.gapFull, inOut: !!range, range: range,
         embedded: true, onStep: function (id) { task.step("duck2-" + id); }, onStatus: function (t) { say(t); } });
     }).then(function (r) {
       if (!duckOn) return finish(true, "Dialogue: " + dlg.summary + "\nMusic: not touched (Duck music unticked).");
       duck = r;
       var ok = !!(r && r.ok);
-      var summary = "Dialogue: " + dlg.summary + "\nMusic: " + (ok ? r.summary : "stopped: " + (r && r.error ? r.error : "no result") + " (the dialogue is levelled on the copy; nothing saved)");
+      var summary = (levelOn ? "Dialogue: " + dlg.summary : "Dialogue: not touched (Level dialogue unticked).") + "\nMusic: " + (ok ? r.summary : "stopped: " + (r && r.error ? r.error : "no result") + " (" + (levelOn ? "the dialogue is levelled on the copy; " : "") + "nothing saved)");
       return finish(ok, summary);
     }).catch(function (e) {
       var msg = e && e.message ? e.message : String(e);
