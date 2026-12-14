@@ -88,15 +88,12 @@ module.exports = function (api) {
     var t0 = Date.now(), dir = null, prep = null, clips = null, task = null;
     var report = { target: target, passes: [] };
     busy = name;
-    // embedded (the "Level dialogue + duck music" button, 14 Dec 2026): no bar of its own; the
-    // caller's bar follows onStep and its status line onStatus.
-    var say = typeof params.onStatus === "function" ? params.onStatus : api.status;
-    function step(id) { if (task) task.step(id); if (params.embedded && typeof params.onStep === "function") params.onStep(id); }
+    function step(id) { if (task) task.step(id); }
 
     // Sets the nest's limiter, renders the master and measures it (the wav is removed).
     function pass(label, set) {
       step(label);
-      say(name + ": " + label + " — setting the limiter…");
+      api.status(name + ": " + label + " — setting the limiter…");
       return jsx({ action: "limit", sequenceId: prep.masterId, clips: clips, bypass: set.bypass, boost: boostValue(set.boost), max: maxValue(set.max) }).then(function (l) {
         var got = l.details.clips[0], row = { pass: label, bypass: set.bypass, boostWanted: r2(set.boost), maxWanted: r2(set.max),
           boostRead: r2(boostDb(got.boost)), maxRead: r2(maxDb(got.max)), limitersAdded: l.details.added, readBack: l.details.clips.every(function (c) { return c.matches; }) };
@@ -106,7 +103,7 @@ module.exports = function (api) {
       });
     }
     function render(label, row) {
-      say(name + ": " + label + " — rendering the master…");
+      api.status(name + ": " + label + " — rendering the master…");
       var wav = path.join(dir, label + ".wav");
       // Media Encoder renders it, so Premiere stays usable (6 Nov 2026).
       return jsx({ action: "queue", path: wav, preset: preset, sequenceId: prep.masterId }).then(function (q) {
@@ -114,7 +111,7 @@ module.exports = function (api) {
       }).then(function (r) {
         if (!r.ok) throw { stop: "Render failed: " + r.error };
         row.renderMs = r.ms;
-        say(name + ": " + label + " — measuring…");
+        api.status(name + ": " + label + " — measuring…");
         return measure(python, ffmpeg, wav);
       }).then(function (m) {
         try { fs.unlinkSync(wav); } catch (e) {}
@@ -137,9 +134,9 @@ module.exports = function (api) {
       steps.push({ id: "marker", label: "Marking the master" });
       var defaults = { prepare: { a: 3, b: 0 }, before: { a: 3, b: 1 }, marker: { a: 1, b: 0 } };
       for (var j = 1; j <= PASSES; j++) defaults["pass " + j] = { a: 3, b: 1 };
-      if (!params.embedded) task = new StepTask({ title: name, steps: steps, size: size, defaults: defaults,
+      task = new StepTask({ title: name, steps: steps, size: size, defaults: defaults,
         historyFile: path.join(os.homedir(), ".peny-toolkit", "loudness-master-eta.json"), onProgress: api.progress || function () {} });
-      if (task) { task.step("prepare"); task.steps[0].at = t0; } else step("prepare");
+      task.step("prepare"); task.steps[0].at = t0;
       var safe = prep.source.replace(/[^A-Za-z0-9 _-]+/g, "").replace(/\s+/g, "_").slice(0, 60);
       dir = path.join(WORK_ROOT, safe + "-" + new Date().toISOString().replace(/[:.]/g, "-"));
       fs.mkdirSync(dir, { recursive: true });
@@ -202,12 +199,12 @@ module.exports = function (api) {
         (report.tooQuiet ? ". The mix is still " + r1(target.integrated - f.integrated).toFixed(1) + " LU too quiet with the most Input Boost allowed (+" + BOOST_MAX + " dB); check its levels" : "") +
         (report.tooLoud ? ". The mix is " + r1(f.integrated - target.integrated).toFixed(1) + " LU too loud" + (report.cutRefused ? " and Input Boost cannot go below 0" : "") + ": turn it down (track or master faders) and run again" : "") +
         ". Nothing saved. Took " + Math.round((Date.now() - t0) / 1000) + " s. Report: " + path.join(dir, "report.json");
-      say(summary);
+      api.status(summary);
       return { ok: ok, summary: summary, error: summary, details: { master: prep.master, source: prep.source, made: prep.made, workFolder: dir, before: b, final: f,
         passes: report.passes, cutRefused: report.cutRefused || null, tooLoud: report.tooLoud, marker: report.markerName } };
     }).catch(function (e) {
       var msg = e && e.stop ? e.stop : name + " stopped: " + (e && e.message ? e.message : String(e));
-      say(msg);
+      api.status(msg);
       if (dir) { try { report.error = msg; fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report, null, 1)); } catch (e2) {} }
       return { ok: false, error: msg, details: { workFolder: dir, passes: report.passes, more: e && e.details ? e.details : null } };
     }).then(function (r) { if (task) task.done(!!r.ok); busy = null; return r; });

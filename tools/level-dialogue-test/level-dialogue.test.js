@@ -286,7 +286,7 @@ test("the copy is gone mid-run: stops, nothing more changed", async function () 
   assert.equal(f.ok, true);
 });
 
-test("Dialogue peaks up to (master runs after): a short line a loud word held under -16 now reaches it; -1 dBFS as before when not set", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+test("Dialogue peaks up to: 0 dBFS lifts a short line a loud word held under -16 by 1 dB; -1 dBFS as before when not set", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue peak "));
   process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
   process.env.HOME = home;
@@ -313,18 +313,17 @@ test("Dialogue peaks up to (master runs after): a short line a loud word held un
     return { got: got, rep: rep };
   }
   try {
-    var before = await go(undefined), after = await go(2);
+    var before = await go(undefined), after = await go(0);
     assert.ok(before.got.peak <= -0.9, "held at -1 dBFS: " + before.got.peak);
     assert.ok(before.got.loudness < -17, "held short of -16: " + before.got.loudness);
-    assert.ok(Math.abs(after.got.loudness + 16) <= 1, "reaches -16: " + after.got.loudness);
-    assert.ok(after.got.peak <= 2.1, "peak at most +2 dBFS: " + after.got.peak);
-    assert.deepEqual(after.rep.outside, []);
+    assert.ok(after.got.loudness > before.got.loudness + 0.6, "about 1 dB louder: " + before.got.loudness + " -> " + after.got.loudness);
+    assert.ok(after.got.peak <= 0.1, "never past 0 dBFS: " + after.got.peak);
     var bad = await (function () {
       delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
       var calls = [], mod = require(path.join(SKILL, "panel.js"))({ evalSkill: function (p) { calls.push(p); return Promise.resolve({ ok: false, error: "no" }); }, skillDir: SKILL, status: function () {}, log: function () {} });
-      return mod.actions.run({ tracks: "A5", peakMax: "7" }).then(function (r) { r.calls = calls.length; return r; });
+      return mod.actions.run({ tracks: "A5", peakMax: "2" }).then(function (r) { r.calls = calls.length; return r; });
     }());
-    assert.equal(bad.ok, false); assert.match(bad.error, /Dialogue peaks up to "7" not understood/); assert.equal(bad.calls, 0);
+    assert.equal(bad.ok, false); assert.match(bad.error, /Dialogue peaks up to "2" not understood \(-6 to 0 dBFS/); assert.equal(bad.calls, 0);
   } finally { process.env.HOME = REAL_HOME; }
 });
 
