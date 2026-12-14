@@ -14,13 +14,13 @@ plan(wav, clips) -> per clip:
   - loudness: the clip's speech loudness (energy mean of M over its speech frames only, so
     pauses, room tone and the odd shout do not move it);
   - want: dB that brings it to TARGET; delta (Volume change) and boost (our Amplify) share it
-    (split): Volume up to +15 dB, the rest in Amplify up to BOOST_MAX;
+    (split): Volume up to +15 dB, the rest in our Hard Limiter's Input Boost up to BOOST_MAX;
   - keys (clips Lee has not keyframed, ride=True): a few Volume keys evening the clip out
     phrase by phrase. A phrase is speech between pauses of PHRASE_GAP s or more, long ones cut
     into pieces of about CHUNK s. Each phrase moves by (clip speech loudness - its own), within
     -CUT_MAX..+RAISE_MAX dB; moves under DEADBAND dB are left at 0; neighbours within STEP dB
     share one value. A loud word whose peak would pass PEAK_MAX dBFS pulls its own phrase down,
-    never the clip. In a pause of LONG_PAUSE s or more a raise goes back to 0 (room tone is
+    by CUT_MAX at most; past that the whole clip comes down. Clips under RIDE_MIN s get no keys. In a pause of LONG_PAUSE s or more a raise goes back to 0 (room tone is
     never raised); shorter pauses hold, and the ramp to the next value sits in the pause.
   - action 'skip' (silent) or 'nospeech' (no speech found: left as it is, marked to check).
   - limit (Lee, 14 Dec 2026, "go for it"): with LIMIT on, a loud word no longer holds its line
@@ -47,8 +47,13 @@ VOICE_FROM = 200.0        # wireless mics carry rumble below this; it does not c
 MERGE_GAP, MIN_REGION = 0.3, 0.3
 PHRASE_GAP, CHUNK, MIN_PHRASE = 0.5, 4.0, 0.6
 CLIP_DEADBAND = 1.0       # dB: a clip this close to TARGET is not moved (the panel's check uses the same)
-RAISE_MAX, CUT_MAX, DEADBAND, STEP = 9.0, 6.0, 2.0, 1.5
-LONG_PAUSE, RAMP, EDGE = 1.0, 0.15, 0.25
+# Lee, 14 Dec 2026 22:05 ("noticeable dips and large raises... smooth transition, without millions of
+# keyframes"): rides were up to +9/-6 dB a phrase plus loud-word dips, so clips swung 10-15 dB. Now a
+# phrase moves only when it is 3 dB or more off the clip, by 4 dB at most either way (loud words
+# included: past that the whole clip comes down), with half-second ramps.
+RAISE_MAX, CUT_MAX, DEADBAND, STEP = 4.0, 4.0, 3.0, 2.0
+LONG_PAUSE, RAMP, EDGE = 1.0, 0.5, 0.25
+RIDE_MIN = 4.0            # s: shorter clips get one level
 
 def momentary(wav, ffmpeg='ffmpeg'):
     """(t, M): t = end of each 400 ms window, every 100 ms."""
@@ -147,7 +152,8 @@ def ride(ms, base_gain, lim=True):
         o=max(-CUT_MAX,min(RAISE_MAX,Ls-Lp))
         if abs(o)<DEADBAND: o=0.0
         p=float(pk[k0:k1][sp[k0:k1]].max())+base_gain+o
-        if p>ceiling(lim): o-=p-ceiling(lim)  # this phrase only
+        if p>ceiling(lim): o-=p-ceiling(lim)  # this phrase only, by CUT_MAX at most (see over())
+        o=max(-CUT_MAX,o)
         out.append([k0,k1,o])
     # A bit of speech too short to judge on its own takes its neighbour's value.
     for i,r in enumerate(out):
@@ -163,6 +169,14 @@ def ride(ms, base_gain, lim=True):
             merged[-1]=[q[0],r[1],(q[2]*w0+r[2]*w1)/(w0+w1)]
         else: merged.append(list(r))
     return [[k0,k1,round(o,1)] for k0,k1,o in merged]
+
+def over(ms, segs, base_gain, lim=True):
+    """dB the loudest phrase would still pass the ceiling by after its ride (0 if none)."""
+    sp,pk=ms['speech'],ms['peak']; worst=0.0
+    for k0,k1,o in segs:
+        m=sp[k0:k1]
+        if m.any(): worst=max(worst,float(pk[k0:k1][m].max())+base_gain+o-ceiling(lim))
+    return worst
 
 def keys_for(segs, dur, base):
     """Phrase offsets -> [[seconds into clip, Volume dB]]: straight lines, keys only where the
@@ -222,7 +236,10 @@ def plan(wav, clips, ffmpeg='ffmpeg'):
         Ls=emean(ms['m'][sp]); want=TARGET-Ls
         # A clip crossing In or Out (noBoost) gets no limiter: it is the whole clip, outside too.
         lim=not c.get('noBoost')
-        segs=ride(ms,want,lim) if c.get('ride') and b-a>=3 else []
+        segs=ride(ms,want,lim) if c.get('ride') and b-a>=RIDE_MIN else []
+        if segs:                            # a loud word past CUT_MAX: the whole clip comes down instead
+            ex=over(ms,segs,want,lim)
+            if ex>0.05: want-=ex; segs=ride(ms,want,lim)
         if segs and max(o for _,_,o in segs)-min(o for _,_,o in segs)<0.05:
             want+=segs[0][2]; segs=[]       # one value throughout: that is just the clip's level
         if not segs:                        # no rides to hold a loud word down: the whole clip stops short
