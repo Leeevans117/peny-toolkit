@@ -327,7 +327,7 @@ test("Dialogue peaks up to: 0 dBFS lifts a short line a loud word held under -16
   } finally { process.env.HOME = REAL_HOME; }
 });
 
-test("Dialogue limiter: lines a loud word held under -16 reach it (within 1.2 dB), one Hard Limiter at -6 after the Amplify; re-run adds none", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+test("Dialogue limiter: lines a loud word held under -16 reach it (within 1.2 dB), one Hard Limiter at -1 after the Amplify; re-run adds none", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue limit "));
   process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
   process.env.HOME = home;
@@ -361,9 +361,9 @@ test("Dialogue limiter: lines a loud word held under -16 reach it (within 1.2 dB
     console.log("  Tony " + tony.loudness + " LUFS / " + tony.peak + " dBFS, Laura " + laura.loudness + " / " + laura.peak + ", Chris " + chris.loudness + " / " + chris.peak);
     console.log("  limiters: " + JSON.stringify([4, 5, 6].map(function (t) { return clipOn(copy, t)._hl(); })) + " amps " + JSON.stringify([4, 5, 6].map(function (t) { return clipOn(copy, t)._ampDb(); })));
     assert.ok(Math.abs(tony.loudness + 16) <= 1.2, "Tony reaches -16: " + tony.loudness);
-    [tony, laura, chris].forEach(function (x) { assert.ok(x.peak <= -5.9, "never past -6 dBFS: " + x.peak); assert.ok(Math.abs(x.loudness + 16) <= 1.2, "near -16: " + x.loudness); });
+    [tony, laura, chris].forEach(function (x) { assert.ok(x.peak <= -0.9, "never past -1 dBFS: " + x.peak); assert.ok(Math.abs(x.loudness + 16) <= 1.2, "near -16: " + x.loudness); });
     var th = clipOn(copy, 4)._hl();
-    assert.equal(th.length, 1); assert.equal(th[0].max, -6); assert.equal(th[0].boost, 0); assert.equal(th[0].bypass, false);
+    assert.equal(th.length, 1); assert.equal(th[0].max, -1); assert.equal(th[0].boost, 0); assert.equal(th[0].bypass, false);
     // Laura: Amplify first, then the limiter.
     var lh = clipOn(copy, 5)._hl(), la = clipOn(copy, 5).components;
     if (lh.length) {
@@ -372,7 +372,7 @@ test("Dialogue limiter: lines a loud word held under -16 reach it (within 1.2 dB
     }
     var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
     assert.ok(rep.limited.length >= 1, JSON.stringify(rep.limited));
-    assert.match(r.summary, /with a Hard Limiter at -6 dB for their loudest words/);
+    assert.match(r.summary, /with a Hard Limiter at -1 dB for their loudest words/);
     // Re-run on the copy: no second limiter or Amplify, still on target.
     var r2 = await go(h, true);
     var copy2 = h.P.project.activeSequence;

@@ -66,7 +66,8 @@ var DEFAULT_PEAK = -1, PEAK_MAX = DEFAULT_PEAK;
 // Hard Limiter of ours at PEAK_MAX. byId clips with lim set have it (their renders are after it).
 // Lee, 14 Dec 2026 18:09: "sit them at -6db": with the limiter on, the ceiling (its Maximum
 // Amplitude) is LIMIT_PEAK unless "Dialogue peaks up to" says otherwise.
-var LIMIT = false, LIMIT_MAX = 9, LIMIT_PEAK = -6;
+// Lee, 18:43 (card): "Ceiling back to -1 dB, keep -16" after his -6 run sounded squashed.
+var LIMIT = false, LIMIT_MAX = 9, LIMIT_PEAK = -1;
 function ceilingOf(c) { return PEAK_MAX + (LIMIT && c && c.lim ? LIMIT_MAX : 0); }
 function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > ceilingOf(c) - 0.6); }
 function fixBy(c) { return Math.min(TARGET - c.loudness, ceilingOf(c) - c.peak); }
