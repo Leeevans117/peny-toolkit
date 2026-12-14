@@ -147,14 +147,14 @@ test("Dialogue peaks up to: handed to Level Dialogue; a value it cannot read, or
   } finally { h.done(); }
 });
 
-test("Limiter on loud words: on unless unticked, handed to Level Dialogue", async function () {
+test("Limiter on loud words: off unless ticked, handed to Level Dialogue", async function () {
   var h = harness({});
   try {
     await h.mod.actions.run({});
-    assert.equal(h.calls[1].p.limit, true);
-    h.calls.length = 0;
-    await h.mod.actions.run({ limit: false });
     assert.equal(h.calls[1].p.limit, false);
+    h.calls.length = 0;
+    await h.mod.actions.run({ limit: true });
+    assert.equal(h.calls[1].p.limit, true);
   } finally { h.done(); }
 });
 
