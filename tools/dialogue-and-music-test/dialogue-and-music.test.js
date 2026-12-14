@@ -147,14 +147,15 @@ test("Dialogue peaks up to: handed to Level Dialogue; a value it cannot read, or
   } finally { h.done(); }
 });
 
-test("Limiter on loud words: off unless ticked, handed to Level Dialogue", async function () {
+test("Gentle limiter, baseline 0, shared boost, only listed, Media Encoder: always on with no tick boxes (Lee, 14 Dec)", async function () {
   var h = harness({});
   try {
     await h.mod.actions.run({});
-    assert.equal(h.calls[1].p.limit, false);
+    var p = h.calls[1].p;
+    assert.equal(p.limit, true); assert.equal(p.zeroBase, true); assert.equal(p.sharedBoost, true); assert.equal(p.onlyListed, true); assert.equal(p.ame, true);
     h.calls.length = 0;
-    await h.mod.actions.run({ limit: true });
-    assert.equal(h.calls[1].p.limit, true);
+    await h.mod.actions.run({ limit: false });
+    assert.equal(h.calls[1].p.limit, false);
   } finally { h.done(); }
 });
 
