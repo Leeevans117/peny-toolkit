@@ -90,7 +90,7 @@ module.exports = function (api) {
         historyFile: path.join(os.homedir(), ".peny-toolkit", "dialogue-and-music-eta2.json"), onProgress: api.progress || function () {} });
       task.step("level2");
       say("Levelling dialogue" + (range ? " between In " + fmt(range.a) + " and Out " + fmt(range.b) : "") + "…");
-      return api.skillAction("level-dialogue", "run", { tracks: dlgTracks, target: params.target, peakMax: params.peakMax, limit: params.gentleLimit !== undefined ? params.gentleLimit === true : params.limit === true, zeroBase: params.zeroBase !== false, sharedBoost: params.sharedBoost !== false, check: params.check, onlyListed: params.onlyListed !== false, ame: params.ame !== false, inOut: !!range, range: range,
+      return api.skillAction("level-dialogue", "run", { tracks: dlgTracks, target: params.target, peakMax: params.peakMax, limit: params.gentleLimit !== undefined ? params.gentleLimit !== false : params.limit !== false, zeroBase: params.zeroBase !== false, sharedBoost: params.sharedBoost !== false, check: params.check, onlyListed: params.onlyListed !== false, ame: params.ame !== false, inOut: !!range, range: range,
         onStatus: function (t) { say("Levelling dialogue: " + t); } });
     }).then(function (r) {
       dlg = r;

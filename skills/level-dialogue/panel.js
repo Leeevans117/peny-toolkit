@@ -78,7 +78,8 @@ var DEFAULT_PEAK = -1, PEAK_MAX = DEFAULT_PEAK;
 // by default again (checkbox gentleLimit), at -1 dBFS and taking 4 dB at most (the -6 run took ~9).
 var LIMIT = false, LIMIT_MAX = 4, LIMIT_PEAK = -1;
 var PUMP_DB = 3; // as analyse.py: room tone moving more than this between a clip's pauses is marked
-function limitOn(params) { return params.gentleLimit !== undefined ? params.gentleLimit === true : params.limit === true; }
+// Always on unless a caller (tests) passes false (Lee, 14 Dec 2026: no tick boxes).
+function limitOn(params) { return params.gentleLimit !== undefined ? params.gentleLimit !== false : params.limit !== false; }
 function ceilingOf(c) { return PEAK_MAX + (LIMIT && c && c.lim ? LIMIT_MAX : 0); }
 function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > ceilingOf(c) - 0.6); }
 function fixBy(c) { return Math.min(TARGET - c.loudness, ceilingOf(c) - c.peak); }
@@ -333,7 +334,7 @@ module.exports = function (api) {
     TARGET = tg; PEAK_MAX = pk; LIMIT = limitOn(params);
     ZERO = params.zeroBase !== false; SHARED = params.sharedBoost !== false; VMAX = ZERO && !SHARED ? 0 : 15;
     useAme = params.ame !== false; lock = null; renderLog = [];
-    var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = params.onlyListed ? [] : parseTracks(params.check, "A18, A19"), dir;
+    var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = params.onlyListed !== false ? [] : parseTracks(params.check, "A18, A19"), dir;
     // "Only the dialogue tracks listed" (Lee, 12 Dec 20:51): the mixed tracks are skipped, so
     // none of their one-track renders runs and nothing on them changes.
     say = typeof params.onStatus === "function" ? params.onStatus : api.status;
@@ -411,7 +412,7 @@ module.exports = function (api) {
       var edges = report.levelled.filter(function (c) { return c.edge; }).length;
       return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Hard Limiter Input Boost" + (LIMIT ? ", " + report.limited.length + " with a Hard Limiter at " + PEAK_MAX + " dB for their loudest words" : "") + "), " + report.needGain.length + " need gain, " + checks.length +
         " to check (" + report.noSpeech.length + " with no clear speech, left as they were), " + ignored + " with no speech ignored, " + report.outside.length +
-        " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ", " + (report.pumping || []).length + " with room tone moving over " + PUMP_DB + " dB between pauses (marked)" + ". Nothing saved.");
+        " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed !== false ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ", " + (report.pumping || []).length + " with room tone moving over " + PUMP_DB + " dB between pauses (marked)" + ". Nothing saved.");
     });
   }
 

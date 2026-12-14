@@ -414,7 +414,7 @@ test("Dialogue peaks up to: 0 dBFS lifts a short line a loud word held under -16
     var h = F.load({ name: "Ep 1", layout: lay() });
     delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
     var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-    var r = await mod.actions.run({ tracks: "A5", target: -16, peakMax: peakMax });
+    var r = await mod.actions.run({ tracks: "A5", target: -16, peakMax: peakMax, limit: false });
     assert.equal(r.ok, true, r.error);
     var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
     // What the clip measures now: the fake renders it through Volume and Amplify.
