@@ -243,6 +243,10 @@ def check(wav, clips, ffmpeg='ffmpeg'):
 
 if __name__=='__main__':
     j=json.load(sys.stdin); ff=j.get('ffmpeg','ffmpeg')
+    # The panel's "Target loudness" box (Lee, 12 Dec: -20 was about 6 dB under his own mix).
+    if j.get('target') is not None: TARGET=float(j['target'])
+    # "Dialogue peaks up to" box (combined button, 14 Dec 2026).
+    if j.get('peakMax') is not None: PEAK_MAX=float(j['peakMax'])
     if j['mode']=='plan': out=plan(j['wav'],j['clips'],ff)
     elif j['mode']=='speech':
         import speech

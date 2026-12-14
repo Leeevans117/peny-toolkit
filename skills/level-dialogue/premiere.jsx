@@ -2,6 +2,27 @@
 PenyToolkit.skills["level-dialogue"] = function (params) {
   var T = PenyToolkit, seq = T.activeSequence();
   var PREFIX = "Level Dialogue: ";
+  // params.sequenceId (Lee, 12 Dec: renders in Media Encoder, so he can work in another
+  // sequence meanwhile): every step after the scan acts on the TOOLKIT COPY the run started
+  // on, found by its id, never on whatever sequence is in front.
+  if (params.sequenceId && params.action !== "copy" && params.action !== "range") {
+    seq = T.findSequenceById(params.sequenceId);
+    if (!seq) return T.fail("The TOOLKIT COPY this run started on is no longer in the project; nothing more was changed.");
+  }
+  // Brings the locked sequence back to the front: QE (clip gain reads, Amplify) only sees the
+  // sequence in front. -> true when it is in front.
+  function front() {
+    var a = T.activeSequence();
+    if (a && String(a.sequenceID) === String(seq.sequenceID)) return true;
+    try { app.project.openSequence(String(seq.sequenceID)); } catch (e) {}
+    a = T.activeSequence();
+    return !!(a && String(a.sequenceID) === String(seq.sequenceID));
+  }
+  if (params.action === "front") {
+    if (!seq) return T.fail("No active sequence.");
+    return front() ? T.ok("TOOLKIT COPY in front.", { name: String(seq.name), sequenceId: String(seq.sequenceID) })
+      : T.fail("Could not bring " + seq.name + " back to the front. Open it and run again.");
+  }
 
   if (params.action === "copy") {
     if (!seq) return T.fail("No active sequence.");
@@ -108,6 +129,9 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
     return out;
   }
 
+  if ((params.action === "scan" || params.action === "apply") && params.sequenceId && !front())
+    return T.fail("Could not bring " + seq.name + " back to the front for this step (Premiere only edits effects on the sequence in front). Open it and run again.");
+
   if (params.action === "scan") {
     var clips = [], noGain = 0, muted = [], g = gains(params.tracks);
     for (var n = 0; n < params.tracks.length; n++) {
@@ -138,33 +162,59 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
     return T.ok(clips.length + " clip(s).", { clips: clips, noGain: noGain, muted: muted, name: String(seq.name), sequenceId: String(seq.sequenceID), tracks: seq.audioTracks.numTracks });
   }
 
-  if (params.action === "render") {
-    var keep = {}, saved = [], j;
+  // Mutes every track not in params.tracks and marks In/Out for the render. -> {saved: {mutes,
+  // oin, oout}, seconds: length to be rendered, err}
+  function prepare() {
+    var keep = {}, mutes = [], j, err = null;
     for (j = 0; j < params.tracks.length; j++) keep[params.tracks[j]] = true;
     for (j = 0; j < seq.audioTracks.numTracks; j++) {
-      saved.push(seq.audioTracks[j].isMuted() ? 1 : 0);
+      mutes.push(seq.audioTracks[j].isMuted() ? 1 : 0);
       seq.audioTracks[j].setMute(keep[j] ? 0 : 1);
     }
     // In/Out saved and put back in ticks (setInPoint takes ticks; the seconds getInPoint gives
     // put them back near 0 before 12 Dec).
-    var oin = String(seq.getInPointAsTime().ticks), oout = String(seq.getOutPointAsTime().ticks), err = null;
+    var saved = { mutes: mutes, oin: String(seq.getInPointAsTime().ticks), oout: String(seq.getOutPointAsTime().ticks) }, secs = 0;
     try {
       // params.range {a, b}: only In to Out is rendered (the wav starts at a).
       if (params.range) { seq.setInPoint(String(T.ticks(params.range.a))); seq.setOutPoint(String(T.ticks(params.range.b))); }
       else { seq.setInPoint("0"); seq.setOutPoint(String(seq.end)); }
       if (params.range && (Math.abs(T.sec(seq.getInPointAsTime().ticks) - params.range.a) > 0.05 || Math.abs(T.sec(seq.getOutPointAsTime().ticks) - params.range.b) > 0.05))
         err = "Premiere did not take In/Out " + params.range.a + "-" + params.range.b + " s for the render";
-      else seq.exportAsMediaDirect(params.path, params.preset, 1);
+      secs = params.range ? params.range.b - params.range.a : T.sec(seq.end);
     } catch (e) { err = String(e); }
-    var restored = true;
-    for (j = 0; j < seq.audioTracks.numTracks; j++) {
-      seq.audioTracks[j].setMute(saved[j]);
-      if ((seq.audioTracks[j].isMuted() ? 1 : 0) !== saved[j]) restored = false;
+    return { saved: saved, seconds: secs, err: err };
+  }
+  // Puts the mutes and In/Out back. -> true when every mute reads back as it was.
+  function restore(saved) {
+    var ok = true, j;
+    for (j = 0; j < seq.audioTracks.numTracks && j < saved.mutes.length; j++) {
+      seq.audioTracks[j].setMute(saved.mutes[j]);
+      if ((seq.audioTracks[j].isMuted() ? 1 : 0) !== saved.mutes[j]) ok = false;
     }
-    try { seq.setInPoint(oin); seq.setOutPoint(oout); } catch (e2) {}
-    if (!restored) return T.fail("Track mutes were not restored; check the mute buttons.");
+    try { seq.setInPoint(String(saved.oin)); seq.setOutPoint(String(saved.oout)); } catch (e2) {}
+    return ok;
+  }
+
+  if (params.action === "render") {
+    var pr = prepare(), err = pr.err;
+    if (!err) { try { seq.exportAsMediaDirect(params.path, params.preset, 1); } catch (e) { err = String(e); } }
+    if (!restore(pr.saved)) return T.fail("Track mutes were not restored; check the mute buttons.");
     if (err || !new File(params.path).exists) return T.fail("Render failed: " + err);
-    return T.ok("Rendered.");
+    return T.ok("Rendered.", { seconds: pr.seconds });
+  }
+  // Media Encoder: "queue" mutes, marks In/Out and queues In to Out (workArea 1); the mutes and
+  // In/Out stay until the panel has the file and calls "restore" with details.saved.
+  // details.queued false: Media Encoder would not take it and everything is already put back.
+  if (params.action === "queue") {
+    var pq = prepare();
+    if (pq.err) { restore(pq.saved); return T.fail("Render not queued: " + pq.err, { queued: false }); }
+    var q = T.queueRender(seq, params.path, params.preset, 1);
+    if (!q.ok) { var back = restore(pq.saved); return T.fail(q.error + (back ? "" : " Track mutes were not restored; check the mute buttons."), { queued: false, restored: back }); }
+    return T.ok("Queued in Media Encoder.", { queued: true, jobId: q.details.jobId, saved: pq.saved, seconds: pq.seconds });
+  }
+  if (params.action === "restore") {
+    if (!params.saved || !params.saved.mutes) return T.fail("Nothing to restore.");
+    return restore(params.saved) ? T.ok("Mutes and In/Out put back.") : T.fail("Track mutes were not restored; check the mute buttons.");
   }
 
   // clips: [{track, id, delta, keys: [[seconds into clip, dB]], boost?: {db, index}}]

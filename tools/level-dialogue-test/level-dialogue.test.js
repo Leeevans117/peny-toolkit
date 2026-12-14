@@ -12,6 +12,8 @@ var F = require("./fake-premiere");
 var SKILL = path.join(F.ROOT, "skills", "level-dialogue");
 var FFMPEG = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].filter(fs.existsSync)[0];
 var REAL_HOME = os.homedir();
+// The panel's work folder for these tests (its start-of-run clean-up must never reach the real one).
+var WORK = fs.mkdtempSync(path.join(os.tmpdir(), "ld-work-")); process.env.PENY_LEVEL_DIALOGUE_WORK = WORK;
 // Real quiet interview lines from Ep 1 (Lee gave them +12.8 / +9 dB clip gain by hand; here at 0).
 var LAURA = ["/Volumes/ampdata/Peny/2026/Bike/FMD/How We Roll/Footage/Korea/SeoulRace/Rushes/Day6_030426/AudioMic_030426/Day6_030426_00085_Laura_IVSeoulWireless_PRO.wav", 3058.52, 2.04];
 var CHRIS = ["/Volumes/ampdata/Peny/2026/Bike/FMD/How We Roll/Footage/Korea/SeoulRace/Rushes/Day2_290426 /WirlessMic_290426/00068_Chris_IV_Wireless_PRO.wav", 411.64, 6.48];
@@ -49,7 +51,7 @@ function clipOn(seq, t) { return seq.audioTracks[t].clips[0]; }
 async function run(h, action) {
   delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
   var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-  return mod.actions[action || "run"]({ tracks: "A5-A10" });
+  return mod.actions[action || "run"]({ tracks: "A5-A10", target: -20 });
 }
 
 test("speech levelled to -20 LUFS with few keys; boost past +15 dB with Amplify; re-run without stacking; Lee's gain raised afterwards", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
@@ -142,7 +144,7 @@ test("In to Out only: clips outside untouched, clips crossing In/Out changed onl
     h.P.mutations.length = 0;
     delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
     var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-    var r = await mod.actions.run({ tracks: "A5-A9", inOut: true });
+    var r = await mod.actions.run({ tracks: "A5-A9", inOut: true, target: -20 });
     assert.equal(r.ok, true, r.error);
     console.log("In to Out: " + r.summary);
     assert.equal(h.P.project.activeSequence, seq, "no second copy");
@@ -174,6 +176,175 @@ test("In to Out only: clips outside untouched, clips crossing In/Out changed onl
     assert.equal(r2.ok, false); assert.match(r2.error, /no In or Out point is marked/);
     assert.deepEqual(h2.P.mutations, []);
   } finally { process.env.HOME = REAL_HOME; }
+});
+
+// Lee, 12 Dec 20:51: "I specify which tracks I want doing and a toggle to say ignore all other
+// tracks". A6 is a mixed track holding a real line: ignored with the toggle on (no render of it,
+// nothing on it changed), speech-checked and levelled with it off, as before.
+test("Only the tracks I list: mixed tracks not rendered or changed when on; checked as before when off", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue only "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    function go(only) {
+      var tracks = [];
+      for (var t = 0; t < 4; t++) tracks.push({ name: "Audio " + (t + 1), clips: [] });
+      tracks.push({ name: "Tony", clips: [{ name: "tony.wav", start: 1, source: scale(decode(TONY_A), 3) }] });   // A5: listed (at +9 its peaks hold it under -14)
+      tracks.push({ name: "Mixed", clips: [{ name: "mixed.wav", start: 12, source: decode(LAURA) }] });           // A6: mixed
+      var h = F.load({ name: "Ep 1 TOOLKIT COPY", layout: tracks });
+      var renders = [];
+      var ev = function (p) { if (p.action === "render") renders.push(p.tracks.join(",")); return h.evalSkill(p); };
+      h.P.mutations.length = 0;
+      delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+      var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: ev, skillDir: SKILL, status: function () {}, log: function () {} });
+      return mod.actions.run({ tracks: "A5", check: "A6", onlyListed: only }).then(function (r) { return { r: r, h: h, renders: renders }; });
+    }
+    var on = await go(true);
+    assert.equal(on.r.ok, true, on.r.error);
+    assert.ok(on.renders.every(function (x) { return x === "4"; }), on.renders.join(" | "));
+    assert.ok(!on.h.P.mutations.some(function (m) { return /^mixed\.wav/.test(m); }), on.h.P.mutations.join(", "));
+    assert.ok(on.h.P.mutations.some(function (m) { return /^tony\.wav/.test(m); }), "the listed track was levelled");
+    assert.match(on.r.summary, /only A5 done, all other tracks ignored/);
+    // Default target since 12 Dec: -16 LUFS, Tony's line within 1.5 dB of it.
+    assert.match(on.r.summary, / 0 more than 1\.5 dB off -16 LUFS speech/);
+    var off = await go(false);
+    assert.equal(off.r.ok, true, off.r.error);
+    assert.ok(off.renders.indexOf("5") >= 0, off.renders.join(" | "));
+    assert.ok(off.h.P.mutations.some(function (m) { return /^mixed\.wav/.test(m); }), "off: the mixed line is levelled as before");
+    assert.doesNotMatch(off.r.summary, /all other tracks ignored/);
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
+test("Media Encoder renders: Premiere free, the run stays on its copy while Lee works in another sequence; mutes and In/Out put back", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue ame "));
+  process.env.HOME = home;
+  try {
+    function go(mode, switchAway) {
+      var tracks = [];
+      for (var t = 0; t < 4; t++) tracks.push({ name: "Audio " + (t + 1), clips: [] });
+      tracks.push({ name: "Tony", clips: [{ name: "tony.wav", start: 1, source: decode(TONY_A) }] });
+      tracks.push({ name: "Music", muted: true, clips: [{ name: "mus.wav", start: 1, source: scale(decode(LAURA), -6) }] });
+      var switched = 0;
+      var h = F.load({ name: "Ep 1", layout: tracks, inOut: [0.5, 8], encoder: { mode: mode, onQueue: function (s, project) {
+        // Lee opens the original while Media Encoder renders.
+        if (switchAway) { project.activeSequence = project.sequences[0]; switched++; }
+      } } });
+      var statuses = [];
+      delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+      var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function (x) { statuses.push(x); }, log: function () {} });
+      return mod.actions.run({ tracks: "A5", onlyListed: true }).then(function (r) { return { r: r, h: h, switched: function () { return switched; }, statuses: statuses }; });
+    }
+    // An old run's render left behind (a stopped run): cleared at the start; its report stays.
+    var old = path.join(WORK, "2026-01-01T00-00-00-000Z"); fs.mkdirSync(old, { recursive: true });
+    fs.writeFileSync(path.join(old, "dialogue-before.wav"), "x"); fs.writeFileSync(path.join(old, "report.json"), "{}");
+
+    var a = await go("ok", true);
+    assert.equal(a.r.ok, true, a.r.error);
+    assert.ok(a.switched() >= 2, "Lee switched away at every render (before and after, and final if any)");
+    var m = a.h.P.mutations;
+    assert.ok(!m.some(function (x) { return /^render /.test(x); }), "nothing rendered in Premiere: " + m.join(", "));
+    var n = m.filter(function (x) { return /^ame render /.test(x); }).length;
+    assert.equal(n, a.switched(), m.join(", "));
+    assert.ok(a.r.summary.indexOf(" " + n + " of " + n + " renders in Media Encoder. Nothing saved.") > 0, a.r.summary);
+    var seqs = a.h.P.project.sequences, orig = seqs[0], copy = seqs[1];
+    assert.match(copy.name, /TOOLKIT COPY/);
+    assert.notEqual(volTop(clipOn(copy, 4)), 0, "the copy was levelled");
+    assert.equal(volTop(clipOn(orig, 4)), 0, "the original Lee was in was not touched");
+    // Mutes and In/Out on the copy as they were (A6 muted by Lee, In 0.5, Out 8).
+    assert.deepEqual([0, 1, 2, 3, 4, 5].map(function (t) { return copy.audioTracks[t].isMuted(); }), [false, false, false, false, false, true]);
+    assert.equal(Number(copy._in) / F.TPS, 0.5); assert.equal(Number(copy._out) / F.TPS, 8);
+    assert.ok(a.statuses.some(function (x) { return /Media Encoder \(you can work in another sequence; leave the TOOLKIT COPY alone\)/.test(x); }));
+    assert.ok(!fs.existsSync(path.join(old, "dialogue-before.wav")), "old render cleared");
+    assert.ok(fs.existsSync(path.join(old, "report.json")), "old report kept");
+    assert.equal(fs.readdirSync(a.r.details.workFolder).filter(function (f) { return /\.wav$/.test(f); }).length, 0);
+
+    // Media Encoder's file 2 s short, or the job failing, or not taken: rendered in Premiere instead, and said so.
+    var b = await go("short", false);
+    assert.equal(b.r.ok, true, b.r.error);
+    var nb = b.h.P.mutations.filter(function (x) { return /^render /.test(x); }).length;
+    assert.ok(nb >= 2);
+    assert.match(b.r.summary, /0 of \d renders in Media Encoder \(\d in Premiere: Media Encoder's file is [\d.]+ s long, not [\d.]+ s\)/);
+    var c = await go("error", false);
+    assert.equal(c.r.ok, true, c.r.error); assert.match(c.r.summary, /Media Encoder: fake encoder error/);
+    var d = await go("refuse", false);
+    assert.equal(d.r.ok, true, d.r.error); assert.match(d.r.summary, /Media Encoder would not take the render/);
+    [b, c, d].forEach(function (x) {
+      var cp2 = x.h.P.project.sequences[1];
+      assert.deepEqual([0, 1, 2, 3, 4, 5].map(function (t) { return cp2.audioTracks[t].isMuted(); }), [false, false, false, false, false, true]);
+    });
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
+test("the copy is gone mid-run: stops, nothing more changed", async function () {
+  var calls = [];
+  delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+  var h = F.load({ name: "Ep 1 TOOLKIT COPY", layout: [{ name: "A1", clips: [] }] });
+  // The jsx side alone: an id that is not in the project.
+  var r = await h.evalSkill({ action: "apply", clips: [], sequenceId: "nope" });
+  assert.equal(r.ok, false); assert.match(r.error, /no longer in the project/);
+  var f = await h.evalSkill({ action: "front", sequenceId: h.P.main.sequenceID });
+  assert.equal(f.ok, true);
+});
+
+test("Dialogue peaks up to: 0 dBFS lifts a short line a loud word held under -16 by 1 dB; -1 dBFS as before when not set", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue peak "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  // Tony's line, 2.4 s (under 3 s: no phrase keys, so the whole clip is what the ceiling holds), at
+  // +9 dB: speech about -23 LUFS, peaking about 18 dB over that.
+  function lay() {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    t.push({ name: "Tony", clips: [{ name: "tony.wav", start: 1, source: scale(decode([TONY_DIR, 241.48, 2.4]), 9) }] });
+    return t;
+  }
+  async function go(peakMax) {
+    var h = F.load({ name: "Ep 1", layout: lay() });
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r = await mod.actions.run({ tracks: "A5", target: -16, peakMax: peakMax });
+    assert.equal(r.ok, true, r.error);
+    var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    // What the clip measures now: the fake renders it through Volume and Amplify.
+    var wav = path.join(home, "now-" + String(peakMax) + ".wav");
+    await h.evalSkill({ action: "render", tracks: [4], path: wav, range: null, sequenceId: h.P.project.activeSequence.sequenceID });
+    var got = JSON.parse(cp.execFileSync(process.env.PENY_PY || "python3", [path.join(SKILL, "analyse.py")], { input: JSON.stringify({ mode: "check", wav: wav, ffmpeg: FFMPEG, clips: [{ a: 1, b: 3.4, track: 4, id: "x" }] }) }).toString())[0];
+    console.log("  peaks up to " + (peakMax === undefined ? "(not set)" : peakMax) + ": speech " + got.loudness + " LUFS, peak " + got.peak + " dBFS; " + r.summary);
+    return { got: got, rep: rep };
+  }
+  try {
+    var before = await go(undefined), after = await go(0);
+    assert.ok(before.got.peak <= -0.9, "held at -1 dBFS: " + before.got.peak);
+    assert.ok(before.got.loudness < -17, "held short of -16: " + before.got.loudness);
+    assert.ok(after.got.loudness > before.got.loudness + 0.6, "about 1 dB louder: " + before.got.loudness + " -> " + after.got.loudness);
+    assert.ok(after.got.peak <= 0.1, "never past 0 dBFS: " + after.got.peak);
+    var bad = await (function () {
+      delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+      var calls = [], mod = require(path.join(SKILL, "panel.js"))({ evalSkill: function (p) { calls.push(p); return Promise.resolve({ ok: false, error: "no" }); }, skillDir: SKILL, status: function () {}, log: function () {} });
+      return mod.actions.run({ tracks: "A5", peakMax: "2" }).then(function (r) { r.calls = calls.length; return r; });
+    }());
+    assert.equal(bad.ok, false); assert.match(bad.error, /Dialogue peaks up to "2" not understood \(-6 to 0 dBFS/); assert.equal(bad.calls, 0);
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
+test("Level marked clips: runs (it used to stop at once on a missing setting)", async function () {
+  delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+  var calls = [], mod = require(path.join(SKILL, "panel.js"))({ evalSkill: function (p) { calls.push(p.action); return Promise.resolve({ ok: true, details: { markers: [] } }); }, skillDir: SKILL, status: function () {}, log: function () {} });
+  var r = await mod.actions.marked({});
+  assert.equal(r.ok, false);
+  assert.match(r.error, /No "needs gain" markers on this sequence/);
+  assert.deepEqual(calls, ["marked"]);
+});
+
+test("Target loudness box: a value it cannot read stops before anything changes", async function () {
+  var calls = [];
+  delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+  var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: function (p) { calls.push(p); return Promise.resolve({ ok: false, error: "no" }); }, skillDir: SKILL, status: function () {}, log: function () {} });
+  var r = await mod.actions.run({ tracks: "A5", target: "loud" });
+  assert.equal(r.ok, false); assert.match(r.error, /Target loudness "loud" not understood.*Nothing was changed/);
+  var r2 = await mod.actions.run({ tracks: "A5", target: "-3" });
+  assert.equal(r2.ok, false);
+  assert.equal(calls.length, 0);
 });
 
 test("premiere.jsx stays ExtendScript-safe (ES3)", function () {
