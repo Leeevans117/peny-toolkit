@@ -173,3 +173,21 @@ test("one dialogue box: the tracks levelled are the tracks the music ducks under
     assert.equal(h.calls.length, 0);
   } finally { h.done(); }
 });
+
+test("Duck music unticked (Lee, 14 Dec 19:16): only the dialogue is levelled, In to Out kept, music never called", async function () {
+  var h = harness({ inOut: { a: 20, b: 60, set: true } });
+  try {
+    // Music boxes that would stop a ducking run (overlap, bad dip) don't matter when ducking is off.
+    var r = await h.mod.actions.run({ duck: false, inOut: true, tracks: "A1-A17", musicTracks: "A1-A4", dipDb: "x" });
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(h.calls.map(function (c) { return c.skill + "/" + c.action + (c.p.jsxAction ? ":" + c.p.jsxAction : ""); }),
+      ["music-duck/run:range", "level-dialogue/run"]);
+    assert.deepEqual(h.calls[1].p.range, { a: 20, b: 60, set: true }); assert.equal(h.calls[1].p.inOut, true);
+    assert.match(r.summary, /^Dialogue: 3 clips levelled\.\nMusic: not touched \(Duck music unticked\)\./);
+    var last = h.progress[h.progress.length - 1];
+    assert.equal(last.event, "finished"); assert.equal(last.finished, last.total); assert.equal(last.total, 1); assert.equal(last.failed, 0);
+    // A bad dialogue box still stops it.
+    var r2 = await h.mod.actions.run({ duck: false, target: "-40" });
+    assert.equal(r2.ok, false); assert.match(r2.error, /Dialogue target loudness/);
+  } finally { h.done(); }
+});
