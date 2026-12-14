@@ -142,7 +142,7 @@ test("Dialogue peaks up to: handed to Level Dialogue; a value it cannot read, or
     var r2 = await h.mod.actions.run({ peakMax: "loud" });
     assert.equal(r2.ok, false); assert.match(r2.error, /Dialogue peaks up to "loud" not understood.*Nothing was changed/);
     var r3 = await h.mod.actions.run({ peakMax: "2" });
-    assert.equal(r3.ok, false); assert.match(r3.error, /Dialogue peaks up to "2" not understood \(-6 to 0\)/);
+    assert.equal(r3.ok, false); assert.match(r3.error, /Dialogue peaks up to "2" not understood \(-12 to 0\)/);
     assert.equal(h.calls.length, 0);
   } finally { h.done(); }
 });
