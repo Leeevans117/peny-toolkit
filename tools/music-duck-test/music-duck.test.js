@@ -394,3 +394,115 @@ test("premiere.jsx is ExtendScript-safe (ES3: no let/const/arrows/templates/JSON
   // It must also parse as a script.
   new (require("vm").Script)(fs.readFileSync(path.join(SKILL, "premiere.jsx"), "utf-8"));
 });
+
+// ---- NAT clips whose files ffmpeg can't read (Lee, 15 Dec 2026: no dip at 23:00 under five RED
+// .R3D NAT clips; the run said "6 piece(s) without a media file left out" and ducked nothing).
+var TONY_WAV = "/Volumes/ampdata/Peny/2026/Bike/FMD/How We Roll/Footage/Korea/SeoulRace/Rushes/Day2_290426 /WirlessMic_290426/00067_TONY_IVSEOUL_Wireless_PRO.wav";
+var HAVE_TONY = !!FFMPEG && fs.existsSync(TONY_WAV);
+function pcm48(file, from, secs) {
+  var raw = require("child_process").execFileSync(FFMPEG, ["-v", "error", "-ss", String(from), "-t", String(secs), "-i", file, "-ac", "1", "-ar", "48000", "-f", "f32le", "-"], { maxBuffer: 1 << 28 });
+  return new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4).slice();
+}
+function writeWav16(file, x, sr) {
+  var b = Buffer.alloc(44 + x.length * 2);
+  b.write("RIFF", 0); b.writeUInt32LE(36 + x.length * 2, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(sr, 24); b.writeUInt32LE(sr * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write("data", 36); b.writeUInt32LE(x.length * 2, 40);
+  for (var i = 0; i < x.length; i++) b.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(x[i] * 32767))), 44 + i * 2);
+  fs.writeFileSync(file, b);
+}
+// The fake's render: every unmuted track's clips that carry _pcm (48 kHz from the clip's start), In to Out.
+function renderer(opts) {
+  return function (s, out) {
+    var a = s._in, b = s._out, n = Math.round((b - a) * 48000), x = new Float32Array(n), seed = 7;
+    // opts.silent: media offline in Premiere too, so the render is pure silence.
+    if (!opts.silent) for (var i = 0; i < n; i++) { seed = (seed * 1103515245 + 12345) % 2147483648; x[i] = (seed / 2147483648 - 0.5) * 0.002; } // room tone
+    if (!opts.silent) for (var t = 0; t < s.audioTracks.numTracks; t++) {
+      var tr = s.audioTracks[t];
+      if (tr._muted) continue;
+      for (var c = 0; c < tr.clips.numItems; c++) {
+        var it = tr.clips[c], src = opts.pcm[it.name];
+        if (!src) continue;
+        var off = Math.round((it.start.seconds - a) * 48000);
+        for (var k = 0; k < src.length; k++) if (off + k >= 0 && off + k < n) x[off + k] += src[k];
+      }
+    }
+    if (opts.seen) opts.seen.push({ a: a, b: b, unmuted: [].filter.call(s.audioTracks, function (tr) { return !tr._muted; }).map(function (tr) { return tr.name; }) });
+    writeWav16(out, x, 48000);
+  };
+}
+function redLayout(tmp) {
+  var r3d = path.join(tmp, "A011_A395_0309YF_001.R3D");
+  fs.writeFileSync(r3d, Buffer.from("RED2 not audio ffmpeg can read".repeat(200)));
+  var L = [{ name: "Audio 1", clips: [{ name: "BalloonPlanet.wav", start: 0, end: 60, gain: -6 }] }];
+  for (var i = 2; i <= 16; i++) L.push({ name: "Audio " + i, clips: [] });
+  L.push({ name: "NAT + Dialogue", clips: [{ name: "red-nat.R3D", start: 20, end: 28, "in": 5, gain: 0, media: r3d }] });
+  return L;
+}
+async function redRun(o) {
+  var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "music duck red "));
+  var speech = pcm48(TONY_WAV, 241.48, 7.48), seen = [];
+  var pcm = { "red-nat.R3D": new Float32Array(Math.round(8 * 48000)) };
+  pcm["red-nat.R3D"].set(speech.subarray(0, Math.min(speech.length, pcm["red-nat.R3D"].length)), Math.round(0.3 * 48000));
+  var h = F.load({ name: "Ep 3", layout: redLayout(tmp), ame: o.ame, render: renderer({ pcm: pcm, silent: o.silent, seen: seen }) });
+  var p = panelWith(h, tmp);
+  var r = await p.mod.actions.run({ dialogueTracks: "A5-A17", musicTracks: "A1", ame: o.noAme ? false : undefined });
+  return { r: r, h: h, seen: seen, copy: h.P.project.activeSequence };
+}
+
+test("NAT clip ffmpeg can't read (RED .R3D): speech found in a Premiere render of the NAT track, music dips under it, mutes and In/Out put back", { skip: !HAVE_TONY ? "speech source or ffmpeg not here" : false }, async function () {
+  var x = await redRun({});
+  assert.equal(x.r.ok, true, x.r.error);
+  // Rendered once, NAT track only, 10 s either side of the clip.
+  assert.equal(x.seen.length, 1); assert.deepEqual(x.seen[0].unmuted, ["NAT + Dialogue"]);
+  near(x.seen[0].a, 10, 0.01); near(x.seen[0].b, 38, 0.01);
+  // Mutes and In/Out back as they were on the copy.
+  assert.ok(![].some.call(x.copy.audioTracks, function (t) { return t._muted; }));
+  assert.equal(x.copy._in, 0); assert.equal(x.copy._out, 0);
+  // The music on the copy is down (-14 Volume) under the speech, up (0) well before it.
+  var lv = x.copy.audioTracks[0].clips[0]._level;
+  // Tony's lines at 20.5-23.4 and 26-27.8 (a 2.6 s pause between: the short-gap rise).
+  near(dbOf(lv.getValueAtTime({ seconds: 21.5 })), -14, 0.01); near(dbOf(lv.getValueAtTime({ seconds: 27 })), -14, 0.01);
+  near(dbOf(lv.getValueAtTime({ seconds: 24.5 })), -7, 0.01);
+  near(dbOf(lv.getValueAtTime({ seconds: 5 })), 0, 0.01);
+  assert.match(x.r.summary, /1 clip\(s\) whose file can't be read: 1 read from a render of the NAT tracks/);
+  assert.doesNotMatch(x.r.summary, /still unreadable/);
+});
+
+test("NAT render through Media Encoder when it is there; Premiere render when it fails", { skip: !HAVE_TONY ? "speech source or ffmpeg not here" : false }, async function () {
+  var a = await redRun({ ame: true });
+  assert.equal(a.r.ok, true, a.r.error);
+  assert.ok(a.h.P.mutations.some(function (m) { return /^ame /.test(m); }));
+  assert.ok(!a.h.P.mutations.some(function (m) { return /^export /.test(m); }));
+  near(dbOf(a.copy.audioTracks[0].clips[0]._level.getValueAtTime({ seconds: 21.5 })), -14, 0.01);
+  var b = await redRun({ ame: "fail" });
+  assert.equal(b.r.ok, true, b.r.error);
+  assert.ok(b.h.P.mutations.some(function (m) { return /^export /.test(m); }), "fell back to Premiere");
+  near(dbOf(b.copy.audioTracks[0].clips[0]._level.getValueAtTime({ seconds: 21.5 })), -14, 0.01);
+  assert.ok(![].some.call(b.copy.audioTracks, function (t) { return t._muted; }));
+});
+
+test("NAT clip unreadable and silent in the render (offline): the music dips under the whole clip and the summary says where", { skip: !FFMPEG ? "ffmpeg not here" : false }, async function () {
+  var x = await redRun({ silent: true, noAme: true });
+  assert.equal(x.r.ok, true, x.r.error);
+  var lv = x.copy.audioTracks[0].clips[0]._level;
+  [20.5, 24, 27.5].forEach(function (s) { near(dbOf(lv.getValueAtTime({ seconds: s })), -14, 0.01, "at " + s); });
+  near(dbOf(lv.getValueAtTime({ seconds: 5 })), 0, 0.01);
+  assert.match(x.r.summary, /1 still unreadable, so the music dips under the whole clip \(0:00:20\.0\)/);
+});
+
+test("a muted dialogue track with clips is named in the summary (its lines get no dip); the self-check finds no holes", async function () {
+  var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "music duck muted "));
+  var L = [{ name: "Audio 1", clips: [{ name: "Song.wav", start: 0, end: 60, gain: -6 }] }];
+  for (var i = 2; i <= 4; i++) L.push({ name: "Audio " + i, clips: [] });
+  L.push({ name: "Tony", clips: [{ name: "tony.wav", start: 10, end: 20, gain: 0 }] });
+  L.push({ name: "Laura", muted: true, clips: [{ name: "laura.wav", start: 30, end: 40, gain: 0 }] });
+  var h = F.load({ name: "Ep 3", layout: L });
+  var p = panelWith(h, tmp);
+  var r = await p.mod.actions.run({ dialogueTracks: "A5-A6", musicTracks: "A1" });
+  assert.equal(r.ok, true, r.error);
+  assert.match(r.summary, /A6 Laura muted: no dips under it/);
+  assert.doesNotMatch(r.summary, /CHECK: the music is not fully down/);
+  var lv = h.P.project.activeSequence.audioTracks[0].clips[0]._level;
+  near(dbOf(lv.getValueAtTime({ seconds: 15 })), -14, 0.01);
+  near(dbOf(lv.getValueAtTime({ seconds: 35 })), 0, 0.01);
+});

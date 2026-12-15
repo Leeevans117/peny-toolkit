@@ -17,6 +17,12 @@
 //              every one back.
 //              With c.range [a, b] (In to Out only) the keys outside it stay as they are and
 //              only those strictly inside go; keys marked hold take the clip's value there now.
+//   "render" / "queue" / "restore" - on a TOOLKIT COPY (by params.sequenceId when given): the
+//              NAT tracks (params.tracks) rendered from params.range {a, b} with every other
+//              track muted, so speech is read from what Premiere plays when a source file can't
+//              be read (RED .R3D sound, 15 Dec 2026). "render": in Premiere (exportAsMediaDirect),
+//              mutes and In/Out put back at once. "queue": Media Encoder; the mutes and In/Out
+//              stay until the panel has the file and calls "restore" with details.saved.
 //   "probe"  - read only: one clip's Volume > Level keys (test hook, params.track, params.nodeId).
 // Volume > Level: value 0.17783 = 0 dB, dB = 20 log10(v) + 15 (Sound Pass, checked by render).
 (function () {
@@ -25,8 +31,17 @@
   T.skills["music-duck"] = function (params) {
     var action = params.action || "scan";
     if (action === "copy") return copy();
-    var seq = T.activeSequence();
-    if (!seq) return T.fail("No active sequence. Open the sequence first.");
+    var seq = params.sequenceId ? T.findSequenceById(params.sequenceId) : T.activeSequence();
+    if (!seq) return T.fail(params.sequenceId ? "The TOOLKIT COPY this run started on is no longer in the project; nothing more was changed." : "No active sequence. Open the sequence first.");
+    if (action === "render" || action === "queue" || action === "restore") return natRender(seq, params, action);
+    // gain and keys work on the copy in front (QE only sees the active sequence): after a Media
+    // Encoder render Lee may be in another sequence, so the run's copy comes back first.
+    if (params.sequenceId && (action === "gain" || action === "keys")) {
+      var act = T.activeSequence();
+      if (!act || String(act.sequenceID) !== String(seq.sequenceID)) { try { app.project.openSequence(String(seq.sequenceID)); } catch (eO) {} }
+      act = T.activeSequence();
+      if (!act || String(act.sequenceID) !== String(seq.sequenceID)) return T.fail("Could not bring \"" + seq.name + "\" back to the front to change its music. Open it and run again.");
+    }
     if (action === "range") { var rg = T.inOut(seq); return T.ok(rg.set ? "In " + T.fmt(rg.a) + ", Out " + T.fmt(rg.b) + "." : "No In or Out marked.", rg); }
     if (action === "tracks") return tracks(seq);
     if (action === "scan") return scan(seq, params);
@@ -35,6 +50,51 @@
     if (action === "probe") return probe(seq, params);
     return T.fail("Unknown action: " + action);
   };
+
+  // NAT render for speech (see the header). Same mute / In-Out handling as Level Dialogue's.
+  function natRender(seq, params, action) {
+    if (!T.isToolkitCopy(seq)) return T.fail("Duck music only changes a TOOLKIT COPY; \"" + seq.name + "\" is not one.");
+    function prepare() {
+      var keep = {}, mutes = [], j, err = null;
+      for (j = 0; j < params.tracks.length; j++) keep[params.tracks[j]] = true;
+      for (j = 0; j < seq.audioTracks.numTracks; j++) {
+        mutes.push(seq.audioTracks[j].isMuted() ? 1 : 0);
+        seq.audioTracks[j].setMute(keep[j] ? 0 : 1);
+      }
+      var saved = { mutes: mutes, oin: String(seq.getInPointAsTime().ticks), oout: String(seq.getOutPointAsTime().ticks) };
+      try {
+        seq.setInPoint(String(T.ticks(params.range.a))); seq.setOutPoint(String(T.ticks(params.range.b)));
+        if (Math.abs(T.sec(seq.getInPointAsTime().ticks) - params.range.a) > 0.05 || Math.abs(T.sec(seq.getOutPointAsTime().ticks) - params.range.b) > 0.05)
+          err = "Premiere did not take In/Out " + params.range.a + "-" + params.range.b + " s for the render";
+      } catch (e) { err = String(e); }
+      return { saved: saved, seconds: params.range.b - params.range.a, err: err };
+    }
+    function restore(saved) {
+      var ok = true, j;
+      for (j = 0; j < seq.audioTracks.numTracks && j < saved.mutes.length; j++) {
+        seq.audioTracks[j].setMute(saved.mutes[j]);
+        if ((seq.audioTracks[j].isMuted() ? 1 : 0) !== saved.mutes[j]) ok = false;
+      }
+      try { seq.setInPoint(String(saved.oin)); seq.setOutPoint(String(saved.oout)); } catch (e2) {}
+      return ok;
+    }
+    if (action === "restore") {
+      if (!params.saved || !params.saved.mutes) return T.fail("Nothing to restore.");
+      return restore(params.saved) ? T.ok("Mutes and In/Out put back.") : T.fail("Track mutes were not restored; check the mute buttons.");
+    }
+    var pr = prepare();
+    if (action === "queue") {
+      if (pr.err) { restore(pr.saved); return T.fail("Render not queued: " + pr.err, { queued: false, restored: true }); }
+      var q = T.queueRender(seq, params.path, params.preset, 1);
+      if (!q.ok) { var back = restore(pr.saved); return T.fail(q.error + (back ? "" : " Track mutes were not restored; check the mute buttons."), { queued: false, restored: back }); }
+      return T.ok("Queued in Media Encoder.", { queued: true, jobId: q.details.jobId, saved: pr.saved, seconds: pr.seconds });
+    }
+    var err = pr.err;
+    if (!err) { try { seq.exportAsMediaDirect(params.path, params.preset, 1); } catch (e) { err = String(e); } }
+    if (!restore(pr.saved)) return T.fail("Track mutes were not restored; check the mute buttons.");
+    if (err || !new File(params.path).exists) return T.fail("Render failed: " + (err || "no file"));
+    return T.ok("Rendered.", { seconds: pr.seconds });
+  }
 
   function copy() {
     var seq = T.activeSequence();

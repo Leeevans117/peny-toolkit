@@ -217,8 +217,11 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
         var am = amps(it), ad = [], hl = hls(it), hd = [];
         for (var y = 0; y < am.length; y++) ad.push(ampDbOf(am[y]));
         for (var z = 0; z < hl.length; z++) hd.push(hlInfo(hl[z]));
+        // Source media: pieces of one take (same source, side by side) are levelled together.
+        var src = null;
+        try { if (it.projectItem) src = String(it.projectItem.nodeId); } catch (e2) { src = null; }
         clips.push({ track: t, id: String(it.nodeId), ticks: String(it.start.ticks), a: it.start.seconds, b: it.end.seconds, maxv: max, keyed: keyed,
-          gain: gk === undefined ? null : gk, amps: ad, hls: hd });
+          gain: gk === undefined ? null : gk, amps: ad, hls: hd, src: src });
       }
     }
     return T.ok(clips.length + " clip(s).", { clips: clips, noGain: noGain, muted: muted, name: String(seq.name), sequenceId: String(seq.sequenceID), tracks: seq.audioTracks.numTracks });

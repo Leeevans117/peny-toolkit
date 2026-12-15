@@ -17,6 +17,7 @@ var path = require("path");
 var os = require("os");
 var childProcess = require("child_process");
 var StepTask = require(path.join(__dirname, "..", "..", "core", "steps.js")).StepTask;
+var ame = require(path.join(__dirname, "..", "..", "core", "ame.js"));
 var P = require(path.join(__dirname, "plan.js"));
 
 function BUNDLED(name) { return path.join(process.env.HOME || os.homedir(), "Library", "Application Support", "PenyToolkit", "bin", name); }
@@ -24,6 +25,36 @@ var FFMPEG = [BUNDLED("ffmpeg"), "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffm
 var PYTHON = [BUNDLED("python3"), "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"];
 var GAIN_TARGET = -6;  // dB clip gain on every music clip (Lee, 11 Dec 2026: set, not adjust)
 var CHUNK = 25;        // music clips per "keys" call
+var RENDER_CONTEXT = 10; // s rendered either side of an unreadable NAT clip (its noise floor)
+var RENDER_JOIN = 60;    // s: unreadable clips closer than this share one render
+
+// Seconds of audio in a wav (RIFF data chunk / rate), or null.
+function wavSeconds(file) {
+  try {
+    var fd = fs.openSync(file, "r"), size = fs.fstatSync(fd).size, head = Buffer.alloc(12), ch = Buffer.alloc(8), pos = 12, rate = 0, secs = null;
+    fs.readSync(fd, head, 0, 12, 0);
+    if (head.toString("ascii", 0, 4) !== "RIFF" || head.toString("ascii", 8, 12) !== "WAVE") { fs.closeSync(fd); return null; }
+    while (pos + 8 <= size) {
+      fs.readSync(fd, ch, 0, 8, pos);
+      var id = ch.toString("ascii", 0, 4), len = ch.readUInt32LE(4);
+      if (id === "fmt ") { var f = Buffer.alloc(16); fs.readSync(fd, f, 0, 16, pos + 8); rate = f.readUInt32LE(8); } // bytes per second
+      if (id === "data") { var n = len === 0 || len === 0xFFFFFFFF || pos + 8 + len > size ? size - pos - 8 : len; secs = rate > 0 ? n / rate : null; break; }
+      pos += 8 + len + (len % 2);
+    }
+    fs.closeSync(fd);
+    return secs;
+  } catch (e) { return null; }
+}
+// Spans to render for the unreadable NAT clips: each clip +- RENDER_CONTEXT, joined when close.
+function renderSpans(clips, end) {
+  var s = clips.map(function (c) { return { a: Math.max(0, c.start - RENDER_CONTEXT), b: Math.min(end, c.end + RENDER_CONTEXT), clips: [c] }; })
+    .sort(function (x, y) { return x.a - y.a; }), out = [];
+  s.forEach(function (x) {
+    var l = out[out.length - 1];
+    if (l && x.a - l.b < RENDER_JOIN) { l.b = Math.max(l.b, x.b); l.clips = l.clips.concat(x.clips); } else out.push(x);
+  });
+  return out;
+}
 
 var STEPS = [
   { id: "copy", label: "Making the safe copy" },
@@ -68,7 +99,11 @@ module.exports = function (api) {
       child.stdin.end(JSON.stringify(job));
     });
   }
+  // After the scan every call names the run's copy (lockId), so nothing lands on another
+  // sequence Lee opened while a render was going.
+  var lockId = null;
   function jsx(p) {
+    if (lockId && !p.sequenceId && p.action !== "copy") p.sequenceId = lockId;
     return api.evalSkill(p).then(function (r) { if (!r.ok) throw { stop: r.error, details: r.details }; return r; });
   }
 
@@ -108,9 +143,82 @@ module.exports = function (api) {
     var task = null;
     function step(id) { if (task) task.step(id); if (typeof params.onStep === "function") params.onStep(id); }
     busy = "Duck music";
+    lockId = null;
 
     // In to Out only: the range Lee marked, read before the copy is made (or the one the
     // combined button passes in); none marked stops before anything changes.
+    // NAT clips ffmpeg can't read (RED .R3D sound, offline media; Lee, 15 Dec 2026: no dip at
+    // 23:00 under five R3D NAT clips): their speech is found in a render of the NAT tracks from
+    // Premiere instead, Media Encoder first, Premiere if that fails. A clip still unreadable,
+    // or silent in the render, gets a dip under the whole clip.
+    function recover(d) {
+      var byKey = {};
+      nat.forEach(function (c) { byKey[c.key] = c; });
+      var miss = d.missing.map(function (m) { return byKey[m.id]; }).filter(Boolean);
+      var natTracks = rl.filter(function (x) { return x.role === "nat" && !x.muted; }).map(function (x) { return x.index; });
+      var end = scan.clips.reduce(function (s, c) { return Math.max(s, c.end); }, 0);
+      var spans = renderSpans(miss, end), got = {}, why = {};
+      d.rendered = [];
+      var preset = path.join(api.skillDir, "..", "sound-pass", "wav-float.epr");
+      var chain = Promise.resolve();
+      spans.forEach(function (sp, i) {
+        chain = chain.then(function () {
+          var wav = path.join(dir, "nat-render-" + (i + 1) + ".wav"), name = "NAT " + fmt(sp.a) + "-" + fmt(sp.b);
+          say("Duck music: " + miss.length + " NAT clip(s) can't be read from their files; rendering " + name + " from Premiere to find the speech…");
+          return renderNat(sp, wav, natTracks, preset).then(function (via) {
+            return detect(python, { ffmpeg: ffmpeg, work: dir, wav: wav, clips: sp.clips.map(function (c) {
+              return { id: c.key, start: c.start - sp.a, end: c.end - sp.a };
+            }) }).then(function (r) {
+              d.rendered.push({ from: sp.a, to: sp.b, via: via, clips: sp.clips.length });
+              r.clips.forEach(function (c) {
+                if (!c.live) { why[c.id] = "silent in the render"; return; }
+                got[c.id] = c.regions.map(function (g) { return [Math.round((g[0] + sp.a) * 100) / 100, Math.round((g[1] + sp.a) * 100) / 100]; });
+              });
+            });
+          }).catch(function (e) {
+            if (e && e.fatal) throw e;
+            sp.clips.forEach(function (c) { why[c.key] = "render failed: " + (e && (e.stop || e.message) || String(e)); });
+          });
+        });
+      });
+      return chain.then(function () {
+        d.clips.forEach(function (c) { if (got[c.id]) { c.regions = got[c.id]; c.fromRender = true; } });
+        d.unreadable = miss.filter(function (c) { return !got[c.key]; }).map(function (c) { return { id: c.key, start: c.start, end: c.end, name: c.name, why: why[c.key] || "not rendered" }; });
+        d.recovered = miss.length - d.unreadable.length;
+        return d;
+      });
+    }
+    // One render of the NAT tracks over sp: Media Encoder, then Premiere. -> "media encoder" | "premiere"
+    function renderNat(sp, wav, tracks, preset) {
+      var seqId = scan.sequenceId, base = { tracks: tracks, path: wav, range: { a: sp.a, b: sp.b }, preset: preset, sequenceId: seqId };
+      function direct() {
+        try { fs.unlinkSync(wav); } catch (e) {}
+        var p = {}; for (var k in base) p[k] = base[k]; p.action = "render";
+        return jsx(p).then(function () {
+          var s = wavSeconds(wav);
+          if (s === null || Math.abs(s - (sp.b - sp.a)) > Math.max(0.5, (sp.b - sp.a) * 0.01)) throw { stop: "the NAT render is " + (s === null ? "unreadable" : s.toFixed(1) + " s, not " + (sp.b - sp.a).toFixed(1) + " s") };
+          return "premiere";
+        });
+      }
+      if (params.ame === false) return direct();
+      var q = {}; for (var k in base) q[k] = base[k]; q.action = "queue";
+      return api.evalSkill(q).then(function (r) {
+        if (!r.ok) {
+          if (r.details && r.details.restored === false) throw { stop: "[queue] " + r.error, fatal: true };
+          return direct();
+        }
+        var dd = r.details;
+        return ame.wait(dd.jobId, wav, { timeoutMs: Math.max(10 * 60000, dd.seconds * 1000 * 4) }).then(function (w) {
+          return api.evalSkill({ action: "restore", saved: dd.saved, sequenceId: seqId }).then(function (rs) {
+            if (!rs.ok) throw { stop: "[restore] " + rs.error, fatal: true };
+            var s = w.ok ? wavSeconds(wav) : null;
+            if (!w.ok || s === null || Math.abs(s - dd.seconds) > Math.max(0.5, dd.seconds * 0.01)) return direct();
+            return "media encoder";
+          });
+        });
+      });
+    }
+
     var first = params.inOut && !params.range ? jsx({ action: "range" }) : Promise.resolve(null);
     return first.then(function (rr) {
       if (params.inOut) {
@@ -143,6 +251,7 @@ module.exports = function (api) {
         volumes: range ? rl.filter(function (x) { return x.role === "music"; }).map(function (x) { return x.index; }) : [] });
     }).then(function (r) {
       scan = r.details;
+      lockId = scan.sequenceId || null;
       report.scanNotes = scan.notes;
       var byIndex = {};
       rl.forEach(function (x) { byIndex[x.index] = x; });
@@ -160,8 +269,14 @@ module.exports = function (api) {
         return { id: c.key, start: c.start, end: c.end, gainDb: typeof c.gainDb === "number" ? c.gainDb : 0, volume: c.volume, pieces: c.pieces };
       }) });
     }).then(function (d) {
+      if (!d || !d.missing || !d.missing.length) return d;
+      return recover(d);
+    }).then(function (d) {
       var natRegions = {};
       if (d) { det = d; d.clips.forEach(function (c) { natRegions[c.id] = c.regions; }); }
+      // A NAT clip whose sound could not be read at all (no file, no render): the music dips
+      // under the whole clip, so it can never play full over speech; listed in the report.
+      (det.unreadable || []).forEach(function (u) { natRegions[u.id] = [[u.start, u.end]]; });
       regions = P.regionsFrom(scan, rl, natRegions, { full: full });
       step("gain");
       say("Duck music: music clip gain to " + GAIN_TARGET + " dB…");
@@ -192,7 +307,7 @@ module.exports = function (api) {
       batches.forEach(function (b, i) {
         chain = chain.then(function () {
           say("Duck music: writing Volume on music clips " + (i * CHUNK + 1) + "-" + (i * CHUNK + b.length) + " of " + plan.clips.length + "…");
-          return api.evalSkill({ action: "keys", clips: b }).then(function (r) { written = written.concat((r.details && r.details.clips) || []); if (!r.ok) report.keysError = (report.keysError ? report.keysError + "; " : "") + r.error; });
+          return api.evalSkill({ action: "keys", clips: b, sequenceId: lockId || undefined }).then(function (r) { written = written.concat((r.details && r.details.clips) || []); if (!r.ok) report.keysError = (report.keysError ? report.keysError + "; " : "") + r.error; });
         });
       });
       return chain;
@@ -221,6 +336,27 @@ module.exports = function (api) {
       var paths = { gain: 0, volume: 0 };
       rows.forEach(function (r) { if (r.gainPath) paths[r.gainPath]++; });
       var ducked = rows.filter(function (r) { return r.ducked === "yes"; }).length, bad = rows.filter(function (r) { return /did not|not found|no Volume/.test(r.notes); }).length;
+      // Self-check (Lee, 15 Dec 2026: "any slight issue will never show up again"): wherever a
+      // dialogue line or NAT speech plays over a music clip (inside In to Out), the planned
+      // music level must be fully down from `into` s after the line starts to its end.
+      var holes = [];
+      regions.forEach(function (g) {
+        var a = g.a + into + 0.05, b = g.b - 0.05;
+        if (b <= a) return;
+        if (!music.some(function (m) { return m.start < b && m.end > a && (!range || (a < range.b && b > range.a)); })) return;
+        for (var s = a; s <= b; s += 0.1) {
+          if (range && (s < range.a || s > range.b)) continue;
+          if (!music.some(function (m) { return s >= m.start && s < m.end; })) continue;
+          if (P.valueAt(plan.curve, s) > g.level + 0.5) { holes.push({ at: Math.round(s * 10) / 10, level: Math.round(P.valueAt(plan.curve, s) * 10) / 10, want: g.level, why: g.why }); break; }
+        }
+      });
+      report.holes = holes;
+      // Muted dialogue / NAT tracks with clips: their lines get no dip (a mute is often only
+      // for listening), so the summary says so.
+      var clipsOn = {};
+      tr.tracks.forEach(function (x) { clipsOn[x.index] = x.clips; });
+      var mutedLines = rl.filter(function (r) { return (r.role === "dialogue" || r.role === "nat") && r.muted && clipsOn[r.index] > 0; }).map(function (r) { return r.label + (r.name ? " " + r.name : ""); });
+      report.mutedLines = mutedLines;
       var keyCount = plan.clips.reduce(function (s, c) { return s + (c.edge ? c.edge.keys.length : c.keys.length); }, 0);
       report.regions = regions; report.stretches = plan.stretches; report.curve = plan.curve; report.nat = det; report.clips = rows;
       report.seconds = Math.round((Date.now() - t0) / 1000);
@@ -230,13 +366,15 @@ module.exports = function (api) {
       var summary = "Ducked " + ducked + " of " + rows.length + " music clip(s) on \"" + scan.sequence + "\"" +
         (range ? " between In " + fmt(range.a) + " and Out " + fmt(range.b) + " (nothing outside changed" + (Object.keys(crossing).length ? "; " + Object.keys(crossing).length + " clip(s) crossing an edge keep their level outside it" : "") + ")" : "") + (copyInfo.made ? " (new safe copy; the original is untouched)" : "") +
         ": " + plan.stretches.length + " ducked stretch(es) from " + regions.length + " region(s)" +
-        "; NAT speech: " + natFound + " region(s) in " + natWith + " of " + nat.length + " NAT clip(s)" + (det.missing.length ? " (" + det.missing.length + " piece(s) without a media file left out)" : "") +
+        "; NAT speech: " + natFound + " region(s) in " + natWith + " of " + nat.length + " NAT clip(s)" + (det.missing.length ? " (" + det.missing.length + " clip(s) whose file can't be read: " + (det.recovered || 0) + " read from a render of the NAT tracks" + ((det.unreadable || []).length ? ", " + det.unreadable.length + " still unreadable, so the music dips under the whole clip (" + det.unreadable.map(function (u) { return fmt(u.start); }).join(", ") + ")" : "") + ")" : "") +
         "; gain path: " + (paths.gain ? paths.gain + " clip(s) clip gain " + GAIN_TARGET + " dB" : "") + (paths.gain && paths.volume ? ", " : "") +
         (paths.volume ? paths.volume + " clip(s) gain left, difference in Volume" : "") +
         "; under dialogue the music Volume dips to " + dip + " dB" + " (" + full + " dB in total" + (paths.volume ? "; on clips whose gain could not be set Volume carries the difference, so they reach " + full + " dB too" : "") + ")" + " with " + down + " s / " + upR + " s fades" + (into > 0 ? " (fully down " + into + " s into each line)" : "") +
         "; " + keyCount + " Volume keyframes" +
         (bad ? ". " + bad + " clip(s) did not take their Volume (see the report)" : "") +
         (report.note ? ". " + report.note : "") +
+        (holes.length ? ". CHECK: the music is not fully down under " + holes.length + " line(s): " + holes.slice(0, 5).map(function (h) { return fmt(h.at) + " (" + h.why + ")"; }).join(", ") : "") +
+        (mutedLines.length ? ". " + mutedLines.join(", ") + " muted: no dips under " + (mutedLines.length > 1 ? "them" : "it") + "; unmute and run again if that is dialogue" : "") +
         ". Took " + report.seconds + " s. Report: " + path.join(dir, "clips.csv");
       say(summary);
       return { ok: !bad && !report.keysError, summary: summary, error: report.keysError ? summary + " " + report.keysError : summary,

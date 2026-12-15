@@ -20,7 +20,9 @@ class Split(unittest.TestCase):
         self.assertEqual(A.split(0, 0, 20), (15, 5, 0.0))
         self.assertEqual(A.split(3, 0, 30), (12, 18, 0.0))
     def test_cap_and_short(self):
-        self.assertEqual(A.split(0, 0, 45), (15, 24, 6.0))
+        # BOOST_MAX is our Hard Limiter's Input Boost cap (40 dB since 14 Dec 2026).
+        self.assertEqual(A.split(0, 0, 45), (15, 30, 0.0))
+        self.assertEqual(A.split(0, 0, 60), (15, 40, 5.0))
     def test_rerun_does_not_stack(self):
         # Already +15 Volume and +18 boost, render already at target: nothing changes.
         self.assertEqual(A.split(15, 18, 0), (0, 18, 0.0))
@@ -52,7 +54,8 @@ class Ride(unittest.TestCase):
         segs = A.ride(ms, 0.0)
         self.assertEqual(len(segs), 3, segs)
         self.assertEqual(segs[0][2], 0.0); self.assertEqual(segs[2][2], 0.0)
-        self.assertGreater(segs[1][2], 5)     # the quiet middle phrase comes up
+        # The quiet middle phrase comes up, by RAISE_MAX at most (Lee, 14 Dec 22:05: no large raises).
+        self.assertEqual(segs[1][2], A.RAISE_MAX)
     def test_small_differences_left_alone(self):
         ms = fake([(3, -20), (0.6, None), (3, -21), (0.6, None), (3, -19.5)])
         self.assertEqual(A.keys_for(A.ride(ms, 0.0), 10.2, 0.0), [])
@@ -65,20 +68,24 @@ class Ride(unittest.TestCase):
 
 class Keys(unittest.TestCase):
     def test_two_keys_per_change_none_in_holds(self):
-        # 0 dB, then +6, then 0: one straight ramp each way in the short pauses, nothing else.
+        # 0 dB, then +6, then 0: one straight ramp each way centred on the pause, no faster than
+        # RATE dB/s (Lee, 14 Dec 22:57), nothing in the holds.
         k = A.keys_for([[0, 30, 0.0], [36, 66, 6.0], [72, 100, 0.0]], 10.0, 2.0)
         self.assertEqual(len(k), 4, k)
         self.assertEqual([v for _, v in k], [2.0, 8.0, 8.0, 2.0])
-        self.assertTrue(3.0 <= k[0][0] < k[1][0] <= 3.6 and 6.6 <= k[2][0] < k[3][0] <= 7.2, k)
-    def test_room_tone_in_long_pause_not_raised(self):
-        # Both phrases raised, 3 s of room tone between: the pause goes back to the clip's level.
-        segs = [[0, 20, 4.0], [50, 70, 4.0]]
-        k = A.keys_for(segs, 7.0, 0.0)
-        for t in np.arange(2.0 + A.RAMP, 5.0 - A.RAMP, 0.05): self.assertLessEqual(gain_at(k, t), 0.0 + 1e-6, (t, k))
-        self.assertAlmostEqual(gain_at(k, 1.0), 4.0); self.assertAlmostEqual(gain_at(k, 6.0), 4.0)
-    def test_lead_in_and_tail_not_raised(self):
-        k = A.keys_for([[20, 40, 5.0]], 6.0, 0.0)  # speech 2-4 s in a 6 s clip
-        self.assertEqual(gain_at(k, 0.5), 0.0); self.assertEqual(gain_at(k, 3.0), 5.0); self.assertEqual(gain_at(k, 5.5), 0.0)
+        self.assertAlmostEqual((k[0][0] + k[1][0]) / 2, 3.3, places=2); self.assertAlmostEqual((k[2][0] + k[3][0]) / 2, 6.9, places=2)
+        self.assertAlmostEqual(k[1][0] - k[0][0], 6.0 / A.RATE, places=2)
+    def test_room_tone_in_long_pause_holds(self):
+        # Lee, 14 Dec 22:57 ("room tone will jump way up and make a pumping sound"): both phrases
+        # at one value, 3 s of room tone between: the level HOLDS through the pause (no dip and
+        # rise), which is just the clip's level, so no keys at all.
+        self.assertEqual(A.keys_for([[0, 20, 4.0], [50, 70, 4.0]], 7.0, 0.0), [])
+    def test_lead_in_and_tail_hold(self):
+        # One phrase: the level holds from the clip's start to its end (no pumping), so no keys.
+        self.assertEqual(A.keys_for([[20, 40, 5.0]], 6.0, 0.0), [])
+        # Two: the head holds the first phrase's level and the tail the last one's.
+        k = A.keys_for([[10, 20, 0.0], [40, 50, 3.0]], 6.0, 0.0)
+        self.assertEqual(gain_at(k, 0.2), 0.0); self.assertEqual(gain_at(k, 5.8), 3.0)
     def test_one_value_no_keys(self):
         self.assertEqual(A.keys_for([[0, 30, 0.0], [36, 66, 0.0]], 7.0, 3.0), [])
 
@@ -126,3 +133,45 @@ class Short(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def piece(levels, peak_over=14.0, silent=False):
+    ms = fake(levels, peak_over); ms['silent'] = silent; return ms
+
+class Takes(unittest.TestCase):
+    """Lee, 15 Dec 2026 13:10: one take cut into pieces on A18 jumped 2 -> 13 -> 4 -> 9 dB."""
+    def clips(self, n, src='take', gap=0.0, track=17):
+        out, a = [], 0.0
+        for i in range(n): out.append(dict(track=track, id=str(i), a=a, b=a + 3.0, src=src)); a += 3.0 + gap
+        return out
+    def test_pieces_of_one_take_stay_together(self):
+        cl = self.clips(5)
+        mss = [piece([(3, L)]) for L in (-32.7, -43.6, -35.0, -40.0, -39.0)]  # Lee's A18 pieces
+        tw = A.take_wants(cl, mss)
+        w = [tw[i][0] for i in range(5)]
+        own = [A.TARGET - L for L in (-32.7, -43.6, -35.0, -40.0, -39.0)]
+        for a, b in zip(w, w[1:]): self.assertLessEqual(abs(a - b), A.TAKE_STEP + 1e-6, w)
+        W = A.TARGET - A.emean(np.concatenate([m['m'][m['speech']] for m in mss]))
+        for x in w: self.assertLessEqual(abs(x - W), A.TAKE_DEV + A.TAKE_STEP + 1e-6, (w, W))
+        self.assertLess(max(w) - min(w), max(own) - min(own) - 5, (w, own))
+        self.assertEqual(len(set(tw[i][1] for i in range(5))), 1)
+    def test_no_speech_piece_follows_its_neighbour(self):
+        cl = self.clips(3)
+        mss = [piece([(3, -35.0)]), piece([(3, None)]), piece([(3, -36.0)])]
+        tw = A.take_wants(cl, mss)
+        self.assertIn(1, tw); self.assertAlmostEqual(tw[1][0], tw[0][0], delta=A.TAKE_STEP)
+    def test_not_grouped(self):
+        # Another source, a gap over TAKE_GAP, another track, or no source: levelled on their own.
+        mss = [piece([(3, -35.0)]), piece([(3, -45.0)])]
+        for cl in (self.clips(2, gap=A.TAKE_GAP + 0.5),
+                   [dict(track=1, id='0', a=0, b=3, src='a'), dict(track=1, id='1', a=3, b=6, src='b')],
+                   [dict(track=1, id='0', a=0, b=3, src='a'), dict(track=2, id='1', a=3, b=6, src='a')],
+                   [dict(track=1, id='0', a=0, b=3), dict(track=1, id='1', a=3, b=6)]):
+            self.assertEqual(A.take_wants(cl, mss), {}, cl)
+    def test_loud_piece_peak_guard_holds_and_neighbours_follow_down(self):
+        cl = self.clips(3)
+        mss = [piece([(3, -35.0)]), piece([(3, -35.0)], peak_over=30.0), piece([(3, -35.0)])]
+        tw = A.take_wants(cl, mss)
+        w = [tw[i][0] for i in range(3)]
+        self.assertLessEqual(w[1], A.ceiling(True) - float(mss[1]['peak'].max()) + 1e-6)
+        for a, b in zip(w, w[1:]): self.assertLessEqual(abs(a - b), A.TAKE_STEP + 1e-6, w)

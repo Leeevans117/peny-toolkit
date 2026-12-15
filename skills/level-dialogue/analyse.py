@@ -61,6 +61,13 @@ LONG_PAUSE, RAMP, EDGE = 1.0, 0.5, 0.25
 # than RATE dB a second. PUMP_DB: room tone moved by more than this from pause to pause = flagged.
 STEP_MAX, RATE, PUMP_DB = 3.0, 3.0, 3.0
 RIDE_MIN = 4.0            # s: shorter clips get one level
+# Lee, 15 Dec 2026 13:10 ("Insane amount of channel volume changes", A18, one RED take cut into
+# pieces): each piece was levelled on its own, so Volume jumped 2 -> 13 -> 4 -> 9 dB from cut to cut
+# and a no-speech piece of the same take was left 16 dB under its neighbours. Pieces of one take
+# (same track, same source media, gap TAKE_GAP s or less) now sit together: each piece's level is
+# kept within TAKE_DEV dB of the take's own level (all its speech measured as one), neighbours
+# within TAKE_STEP dB of each other, and a no-speech piece of the take gets its neighbour's level.
+TAKE_GAP, TAKE_DEV, TAKE_STEP = 1.0, 2.0, 2.0
 
 def momentary(wav, ffmpeg='ffmpeg'):
     """(t, M): t = end of each 400 ms window, every 100 ms."""
@@ -227,29 +234,108 @@ def split(maxv, boost, want, vmax=MAXV):
     b = min(b, BOOST_MAX)
     return round(v - maxv, 2), round(b, 2), round(short, 1)
 
+def takes(clips, mss):
+    """Groups of clip indexes that are one take cut into pieces: same track, same source media
+    ('src'), each piece starting TAKE_GAP s or less after the last ends. Clips without 'src' and
+    silent clips are never grouped. -> list of index lists (sorted by time), 2 or more each."""
+    by={}
+    for i,c in enumerate(clips):
+        if c.get('src') is None or mss[i]['silent']: continue
+        by.setdefault((c['track'],str(c['src'])),[]).append(i)
+    out=[]
+    for ix in by.values():
+        ix.sort(key=lambda i: clips[i]['a']); g=[ix[0]]
+        for i in ix[1:]:
+            if clips[i]['a']-clips[g[-1]]['b']<=TAKE_GAP: g.append(i)
+            else:
+                if len(g)>1: out.append(g)
+                g=[i]
+        if len(g)>1: out.append(g)
+    return out
+
+def take_wants(clips, mss):
+    """{clip index: (want dB, take id)} for pieces of a take (see TAKE_GAP). A piece with
+    speech: its own want kept within TAKE_DEV of the take's, then neighbours within TAKE_STEP
+    (both ways). A no-speech piece: its nearest speech neighbour's want."""
+    res={}
+    for g in takes(clips, mss):
+        gid='%d:%s:%.2f'%(clips[g[0]]['track'],clips[g[0]]['src'],clips[g[0]]['a'])
+        has=[i for i in g if mss[i]['speech'].sum()*HOP>=0.5]
+        if not has: continue
+        allm=np.concatenate([mss[i]['m'][mss[i]['speech']] for i in has])
+        W=TARGET-emean(allm)
+        w={}
+        for i in has:
+            own=TARGET-emean(mss[i]['m'][mss[i]['speech']])
+            w[i]=max(W-TAKE_DEV,min(W+TAKE_DEV,own))
+        hs=[i for i in g if i in w]
+        # Neighbours more than TAKE_STEP apart meet halfway (both move, so no piece is pushed far
+        # from its own level to suit one neighbour); repeated until every step fits.
+        for _ in range(200):
+            moved=False
+            for k in range(1,len(hs)):
+                d=w[hs[k]]-w[hs[k-1]]
+                if abs(d)>TAKE_STEP+1e-6:
+                    e=(abs(d)-TAKE_STEP)/2*(1 if d>0 else -1); w[hs[k]]-=e; w[hs[k-1]]+=e; moved=True
+            if not moved: break
+        # Clipping guard per piece (its loudest moment), then neighbours only ever come DOWN to
+        # stay within TAKE_STEP of a held piece, so the guard holds and the line stays smooth.
+        for i in hs: w[i]=min(w[i],ceiling(not clips[i].get('noBoost'))-float(mss[i]['peak'].max()))
+        for k in range(1,len(hs)): w[hs[k]]=min(w[hs[k]],w[hs[k-1]]+TAKE_STEP)
+        for k in range(len(hs)-2,-1,-1): w[hs[k]]=min(w[hs[k]],w[hs[k+1]]+TAKE_STEP)
+        for i in g:
+            if i in w: res[i]=(w[i],gid)
+            else:
+                near=min(hs,key=lambda j: abs(g.index(j)-g.index(i)))
+                res[i]=(w[near],gid)
+    return res
+
 def plan(wav, clips, ffmpeg='ffmpeg'):
     """clips may carry 'maxv': the clip's highest Volume value now, in dB (0 if untouched),
-    'boost': our Amplify on it now (dB), 'ride': True to add phrase keys. The render includes both."""
+    'boost': our Amplify on it now (dB), 'ride': True to add phrase keys, 'src': its source media
+    (pieces of one take sit together, see TAKE_GAP). The render includes both."""
     t,m=momentary(wav,ffmpeg); out=[]
-    for c in clips:
+    mss=[measure(wav,t,m,c['a'],c['b'],ffmpeg) for c in clips]
+    tw=take_wants(clips,mss)
+    for ci,c in enumerate(clips):
         a,b=c['a'],c['b']; r=dict(c)
-        ms=measure(wav,t,m,a,b,ffmpeg)
+        ms=mss[ci]
         if ms['silent']: r.update(action='skip',loudness=None,peak=None); out.append(r); continue
         sp=ms['speech']; r['speechShare']=round(float(sp.mean()),2)
-        if sp.sum()*HOP<0.5:
+        nosp=sp.sum()*HOP<0.5
+        if nosp and ci not in tw:
             r.update(action='nospeech',loudness=None,peak=round(float(ms['peak'].max()),1)); out.append(r); continue
+        if nosp:                            # no speech, but a piece of a take: it follows the take
+            want=tw[ci][0]; lim=not c.get('noBoost')
+            want=min(want,ceiling(lim)-float(ms['peak'].max()))
+            r['take']=tw[ci][1]; r['takeOnly']=True
+            maxv=c.get('maxv',0.0)
+            if c.get('noBoost') or (c.get('noNewBoost') and (c.get('boost') or 0)<=0):
+                dv=round(min(want,MAXV-maxv),2); boost=None; short=0.0; nob=True
+            else:
+                dv,boost,short=split(maxv,c.get('boost') or 0.0,want,0.0 if ZERO else MAXV); nob=False
+            r.update(action='set',loudness=None,peak=round(float(ms['peak'].max()),1),want=round(want,2),delta=dv,boost=boost,keys=[],phrases=0)
+            if not nob: r['_segs'],r['_up'],r['_need']=[],0.0,maxv+(c.get('boost') or 0.0)+want
+            out.append(r); continue
         Ls=emean(ms['m'][sp]); want=TARGET-Ls
+        if ci in tw:                        # a piece of a take: near the take's level, not on its own
+            want=tw[ci][0]; r['take']=tw[ci][1]
         # A clip crossing In or Out (noBoost) gets no limiter: it is the whole clip, outside too.
         lim=not c.get('noBoost')
-        segs=ride(ms,want,lim) if c.get('ride') and b-a>=RIDE_MIN else []
+        # A piece of a take starts and ends at its own level (its rides only in between), so
+        # every cut of the take stays within TAKE_STEP dB.
+        pin=(lambda g: ([g[0][:2]+[0.0]]+g[1:-1]+[g[-1][:2]+[0.0]] if len(g)>1 else [g[0][:2]+[0.0]]) if g else g) if r.get('take') else (lambda g: g)
+        segs=pin(ride(ms,want,lim)) if c.get('ride') and b-a>=RIDE_MIN else []
         if segs:                            # a loud word past CUT_MAX: the whole clip comes down instead
             ex=over(ms,segs,want,lim)
-            if ex>0.05: want-=ex; segs=ride(ms,want,lim)
+            if ex>0.05: want-=ex; segs=pin(ride(ms,want,lim))
         if segs and max(o for _,_,o in segs)-min(o for _,_,o in segs)<0.05:
             want+=segs[0][2]; segs=[]       # one value throughout: that is just the clip's level
         if not segs:                        # no rides to hold a loud word down: the whole clip stops short
             want=min(want,ceiling(lim)-float(ms['peak'].max()))
-        if abs(want)<CLIP_DEADBAND: want=0.0    # within 1 dB: the clip stays where it is
+        if abs(want)<CLIP_DEADBAND and not r.get('take'): want=0.0    # within 1 dB: the clip stays where it is
+        if r.get('take'):                   # where the check expects it: its speech after the change and rides
+            r['goal']=round(want+emean(np.concatenate([ms['m'][k0:k1][sp[k0:k1]]+o for k0,k1,o in segs]) if segs else ms['m'][sp]),1)
         up=max([s[2] for s in segs]+[0.0])
         maxv=c.get('maxv',0.0)
         # A clip with our Hard Limiter and no Amplify of ours: a new Amplify would land after the

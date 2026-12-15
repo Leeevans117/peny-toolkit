@@ -64,8 +64,10 @@ function make(opts) {
     s.videoTracks = list([], "numTracks");
     s.audioTracks = list(layout.map(function (t) {
       var clips = list((t.clips || []).map(clip), "numItems");
-      return { name: t.name, _muted: !!t.muted, clips: clips, isMuted: function () { return this._muted; }, setMute: function () { mut("mute"); } };
+      return { name: t.name, _muted: !!t.muted, clips: clips, isMuted: function () { return this._muted; }, setMute: function (v) { mut("mute"); this._muted = !!Number(v); } };
     }), "numTracks");
+    // Renders (opts.render(seq, path): the test writes the wav it "plays" for In to Out).
+    s.exportAsMediaDirect = function (p) { mut("export " + s.name); if (!opts.render) throw new Error("no render in this fake"); opts.render(s, p); return "ok"; };
     s.clone = function () {
       var c = seq(s.name + " Copy", layout);
       c._in = s._in; c._out = s._out;
@@ -89,6 +91,19 @@ function make(opts) {
     openSequence: function (id) { for (var i = 0; i < seqs.length; i++) if (seqs[i].sequenceID === id) { project.activeSequence = seqs[i]; return true; } return false; },
     save: function () { mut("SAVE"); throw new Error("tests never save"); }, saveAs: function () { mut("SAVE"); throw new Error("tests never save"); } };
   var app = { project: project, enableQE: function () {} };
+  // Media Encoder (opts.ame): renders at once and leaves the job note core/ame.js waits for.
+  if (opts.ame) app.encoder = { bind: function () {}, launchEncoder: function () {}, startBatch: function () {},
+    encodeSequence: function (s, out) {
+      var id = "job" + (nextId++);
+      mut("ame " + s.name);
+      setTimeout(function () {
+        var ok = true, err = "";
+        try { if (opts.ame === "fail") throw new Error("encoder error"); opts.render(s, out); } catch (e) { ok = false; err = String(e); }
+        fs.mkdirSync("/tmp/peny-toolkit/ame", { recursive: true });
+        fs.writeFileSync("/tmp/peny-toolkit/ame/" + id + ".json", JSON.stringify({ ok: ok, path: ok ? out : "", error: err }));
+      }, 20);
+      return id;
+    } };
   var qe = { project: {
     getActiveSequence: function () {
       var s = project.activeSequence;
