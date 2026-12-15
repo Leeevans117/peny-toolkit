@@ -10,17 +10,28 @@
     {
       "id": "tracks",
       "label": "Dialogue tracks",
-      "placeholder": "A5-A16"
+      "type": "tracks",
+      "default": "A5-A18"
     },
     {
       "id": "target",
-      "label": "Target loudness, LUFS speech",
-      "placeholder": "-16"
+      "label": "Target loudness",
+      "type": "slider",
+      "min": -24,
+      "max": -10,
+      "step": 0.5,
+      "default": -16,
+      "unit": "LUFS"
     },
     {
       "id": "peakMax",
-      "label": "Dialogue peaks up to, dBFS (-1 unless set; -12 to 0)",
-      "placeholder": "-1"
+      "label": "Dialogue peaks up to",
+      "type": "slider",
+      "min": -12,
+      "max": 0,
+      "step": 0.5,
+      "default": -1,
+      "unit": "dBFS"
     },
     {
       "id": "inOut",

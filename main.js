@@ -662,7 +662,46 @@ function drawSkills() {
       }
       var field = document.createElement("div"); field.className = "field";
       var fl = document.createElement("span"); fl.className = "flabel"; fl.textContent = inp.label; field.appendChild(fl);
-      if (inp.type === "segment") {
+      if (inp.type === "slider" || inp.type === "tracks") {
+        // Sliders (Lee, 15 Dec 2026: "all the options for tracks and times for dips in a slider
+        // format"). "slider": one value, min/max/step/unit, "default". "tracks": two sliders, From
+        // and To audio track (1..max), value "A5-A17". The getter returns the same text a box
+        // would, so the skill reads it exactly as before. A value saved from the old text box is kept
+        // when it can be read.
+        var sv = recall(s, inp.id), vals;
+        var outEl = document.createElement("span"); outEl.className = "sval";
+        fl.appendChild(outEl);
+        var rows = [];
+        var mk = function (min, max, step, value, label) {
+          var r = document.createElement("div"); r.className = "row slider";
+          if (label) { var lb = document.createElement("span"); lb.className = "slab"; lb.textContent = label; r.appendChild(lb); }
+          var rg = document.createElement("input"); rg.type = "range"; rg.min = min; rg.max = max; rg.step = step; rg.value = value;
+          rg.setAttribute("data-input", inp.id + (label ? "." + label : ""));
+          r.appendChild(rg); field.appendChild(r); rows.push(rg); return rg;
+        };
+        if (inp.type === "tracks") {
+          var tmax = inp.max || 34, m = /^\s*A?(\d+)\s*(?:-\s*A?(\d+))?\s*$/i.exec(sv || "") || /^A?(\d+)(?:-A?(\d+))?$/i.exec(inp["default"] || "A1");
+          var a0 = Math.min(tmax, Math.max(1, +m[1])), b0 = Math.min(tmax, Math.max(1, +(m[2] || m[1])));
+          var ra = mk(1, tmax, 1, a0, "From"), rb = mk(1, tmax, 1, b0, "To");
+          vals = function () { var a = +ra.value, b = +rb.value; if (a > b) { var x = a; a = b; b = x; } return a === b ? "A" + a : "A" + a + "-A" + b; };
+        } else {
+          var n0 = parseFloat(String(sv).replace(/[^0-9.+-]/g, ""));
+          if (isNaN(n0) || n0 < inp.min || n0 > inp.max) n0 = inp["default"];
+          var r1 = mk(inp.min, inp.max, inp.step || 1, n0, null);
+          vals = function () { return String(+r1.value); };
+        }
+        var show = function () { outEl.textContent = vals() + (inp.type === "slider" && inp.unit ? " " + inp.unit : ""); };
+        rows.forEach(function (rg) {
+          rg.addEventListener("input", function () {
+            show();
+            // The same slider in two "apps" views stays one value.
+            [].forEach.call(view.querySelectorAll('input[data-input="' + rg.getAttribute("data-input") + '"]'), function (o) { if (o !== rg) o.value = rg.value; });
+          });
+          rg.addEventListener("change", function () { remember(s, inp.id, vals()); });
+        });
+        show();
+        getters[inp.id] = vals;
+      } else if (inp.type === "segment") {
         // Segmented control; an option with "text": true shows a text box whose value is used.
         var seg = document.createElement("div"); seg.className = "segmented";
         var txt = document.createElement("input"); txt.type = "text";
