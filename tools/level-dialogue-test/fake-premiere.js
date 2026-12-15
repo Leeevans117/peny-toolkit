@@ -49,7 +49,7 @@ function make(opts) {
   }
   function clip(c) {
     var id = nextId++, it = { name: c.name, nodeId: "n" + id, start: time(c.start), end: time(c.start + c.source.length / SR), inPoint: time(c["in"] || 0),
-      disabled: !!c.disabled, _gain: c.gain || 0, _source: c.source };
+      disabled: !!c.disabled, _gain: c.gain || 0, _source: c.source, projectItem: { nodeId: c.src || ("item" + id) } };
     var lv = param(c.name, "Level", raw(c.volume || 0));
     var comps = [component(c.name, "Volume", [param(c.name, "Bypass", false), lv])];
     (c.amplify || []).forEach(function (db) { comps.push(amplify(c.name, db)); });

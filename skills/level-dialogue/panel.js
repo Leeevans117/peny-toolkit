@@ -81,8 +81,12 @@ var PUMP_DB = 3; // as analyse.py: room tone moving more than this between a cli
 // Always on unless a caller (tests) passes false (Lee, 14 Dec 2026: no tick boxes).
 function limitOn(params) { return params.gentleLimit !== undefined ? params.gentleLimit !== false : params.limit !== false; }
 function ceilingOf(c) { return PEAK_MAX + (LIMIT && c && c.lim ? LIMIT_MAX : 0); }
-function outside(c) { return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - TARGET) > OFF && !(c.loudness < TARGET && c.peak > ceilingOf(c) - 0.6); }
-function fixBy(c) { return Math.min(TARGET - c.loudness, ceilingOf(c) - c.peak); }
+// goalOf: a piece of a take (analyse.py TAKE_GAP) is aimed at its take's level, not TARGET, so a
+// correction never pulls it away from its neighbours again.
+// A piece Volume and the boost could not lift all the way (short_by) is aimed that much lower.
+function goalOf(c) { return typeof c.goal === "number" ? c.goal - (c.short_by || 0) : TARGET; }
+function outside(c) { var g = goalOf(c); return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - g) > OFF && !(c.loudness < g && c.peak > ceilingOf(c) - 0.6); }
+function fixBy(c) { return Math.min(goalOf(c) - c.loudness, ceilingOf(c) - c.peak); }
 
 // The boost for clips too quiet for Volume's +15 dB is our Hard Limiter's Input Boost (Lee, 14 Dec
 // 2026 19:26, "half arsed": in both of his Ep 3 runs every Amplify boost of ours, up to +11 dB,
@@ -285,9 +289,26 @@ module.exports = function (api) {
   function pass(t, dir, name, tracks, plan, got, n, moved) {
     got.forEach(function (c) { var s = byId[c.track + ":" + c.id]; if (s) c.lim = s.lim; });
     if (n > PASSES) return Promise.resolve(got);
-    var fix = got.filter(function (c) { return c.loudness !== null && Math.abs(fixBy(c)) > 1 && !c.edge; }).map(function (c) {
+    // Pieces of one take (analyse.py TAKE_GAP) move together by the take's average miss, so a
+    // correction never opens a jump at their cuts (Lee, 15 Dec 2026 13:10). The loudest piece's
+    // peak still caps it.
+    var takeFix = {};
+    got.forEach(function (c) {
+      if (!c.take || c.edge) return;
+      var t2 = takeFix[c.take] || (takeFix[c.take] = { sum: 0, n: 0, cap: Infinity });
+      // Every piece's peak caps the move, no-speech pieces too (they move with the take).
+      if (c.peak !== null && c.peak !== undefined) t2.cap = Math.min(t2.cap, ceilingOf(c) - c.peak);
+      if (c.loudness === null) return;
+      t2.sum += goalOf(c) - c.loudness; t2.n++;
+    });
+    function fixOf(c) {
+      if (!c.take) return c.loudness !== null ? fixBy(c) : 0;
+      var t2 = takeFix[c.take];
+      return t2 && t2.n ? Math.min(t2.sum / t2.n, t2.cap) : 0;
+    }
+    var fix = got.filter(function (c) { return (c.loudness !== null || c.take) && Math.abs(fixOf(c)) > 1 && !c.edge; }).map(function (c) {
       var s = byId[c.track + ":" + c.id] || c, k = c.track + ":" + c.id;
-      var f = correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta + (moved[k] || 0), boost: s.boost, ampIndex: s.ampIndex, ampDb: s.ampDb, hlIndex: s.hlIndex }, fixBy(c));
+      var f = correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta + (moved[k] || 0), boost: s.boost, ampIndex: s.ampIndex, ampDb: s.ampDb, hlIndex: s.hlIndex }, fixOf(c));
       moved[k] = (moved[k] || 0) + f.delta;
       return f;
     }).filter(function (f) { return Math.abs(f.delta) > 0.01 || f.hl; });
@@ -410,7 +431,15 @@ module.exports = function (api) {
     }).then(function () {
       report.checks = checks; report.ignored = ignored;
       var edges = report.levelled.filter(function (c) { return c.edge; }).length;
-      return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Hard Limiter Input Boost" + (LIMIT ? ", " + report.limited.length + " with a Hard Limiter at " + PEAK_MAX + " dB for their loudest words" : "") + "), " + report.needGain.length + " need gain, " + checks.length +
+      // Pieces of cut-up takes held near their take's level rather than on TARGET (Lee, 15 Dec
+      // 2026: no jumps at cuts), named when one sits more than OFF dB from TARGET.
+      function takesNote() {
+        var tp = report.levelled.filter(function (c) { return c.take; }), off = tp.filter(function (c) { return typeof c.goal === "number" && Math.abs(goalOf(c) - TARGET) > OFF; });
+        if (!tp.length) return "";
+        report.takeHeld = off.map(function (c) { return { track: c.track, a: c.a, goal: goalOf(c) }; });
+        return "; " + tp.length + " piece(s) of cut-up takes kept within " + 2 + " dB of each other" + (off.length ? " (" + off.length + " sit more than " + OFF + " dB off " + TARGET + " to stay with their take, most " + Math.max.apply(null, off.map(function (c) { return Math.abs(goalOf(c) - TARGET); })).toFixed(1) + " dB: " + off.slice(0, 4).map(function (c) { return "A" + (c.track + 1) + " " + tc(c.a); }).join(", ") + ")" : "");
+      }
+      return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Hard Limiter Input Boost" + (LIMIT ? ", " + report.limited.length + " with a Hard Limiter at " + PEAK_MAX + " dB for their loudest words" : "") + ")" + takesNote() + ", " + report.needGain.length + " need gain, " + checks.length +
         " to check (" + report.noSpeech.length + " with no clear speech, left as they were), " + ignored + " with no speech ignored, " + report.outside.length +
         " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed !== false ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ", " + (report.pumping || []).length + " with room tone moving over " + PUMP_DB + " dB between pauses (marked)" + ". Nothing saved.");
     });

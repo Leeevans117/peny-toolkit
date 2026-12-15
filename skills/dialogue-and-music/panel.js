@@ -112,8 +112,8 @@ module.exports = function (api) {
       });
     }).then(function () {
       if (!duckOn) return null;
-      say((levelOn ? "Dialogue levelled. " : "") + "Ducking music (don't switch sequences for this short step)…");
-      return api.skillAction("music-duck", "run", { musicTracks: params.musicTracks, dialogueTracks: dlgTracks, dipDb: params.dipDb, downRamp: params.downRamp, fadeInto: params.fadeInto, upRamp: params.upRamp, upDelay: params.upDelay, gapBump: params.gapBump, gapFull: params.gapFull, inOut: !!range, range: range,
+      say((levelOn ? "Dialogue levelled. " : "") + "Ducking music (leave the TOOLKIT COPY in front until it finishes)…");
+      return api.skillAction("music-duck", "run", { musicTracks: params.musicTracks, dialogueTracks: dlgTracks, dipDb: params.dipDb, downRamp: params.downRamp, fadeInto: params.fadeInto, upRamp: params.upRamp, upDelay: params.upDelay, gapBump: params.gapBump, gapFull: params.gapFull, inOut: !!range, range: range, ame: params.ame !== false,
         embedded: true, onStep: function (id) { task.step("duck2-" + id); }, onStatus: function (t) { say(t); } });
     }).then(function (r) {
       if (!duckOn) return finish(true, "Dialogue: " + dlg.summary + "\nMusic: not touched (Duck music unticked).");

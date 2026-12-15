@@ -661,3 +661,57 @@ test("same Input Boost on every clip (default): one shared value, Volume makes u
     assert.deepEqual(rep.outside, [], JSON.stringify(rep.outside));
   } finally { process.env.HOME = REAL_HOME; }
 });
+
+// Lee, 15 Dec 2026 13:10 ("Insane amount of channel volume changes"): one RED take on A18 cut into
+// pieces was levelled piece by piece, so Volume jumped 2 -> 13 -> 4 -> 9 dB from cut to cut and a
+// no-speech piece was left ~16 dB under its neighbours. Pieces of one take now sit together.
+test("one take cut into pieces (same source, side by side): gain moves 2 dB at most from piece to piece, a no-speech piece follows its neighbours", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 400000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue take "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    var x = decode(CHRIS_LONG), cut = function (a, b, d) { return scale(x.slice(Math.round(a * F.SR), Math.round(b * F.SR)), d); };
+    // The same take as Lee's A18 (15 Dec report: pieces wanting +2, +13, +4, +9, +8 dB): lines,
+    // a piece that is mostly room tone with one faint word (his +13 piece, 13% speech at -43
+    // LUFS), a piece with no speech, and the speaker a little louder or quieter from piece to piece.
+    var faint = new Float32Array(Math.round(3.9 * F.SR)), rt = hiss(3.9, -58), fw = cut(12.2, 12.9, -12);
+    faint.set(rt); for (var z = 0; z < fw.length; z++) faint[Math.round(1.5 * F.SR) + z] += fw[z];
+    var parts = [cut(0, 3.4, 1), faint, cut(3.4, 7.6, -2), hiss(1.2, -58), cut(7.6, 10.4, 2), cut(10.4, 16.8, -1)], at = 2, cl = [];
+    parts.forEach(function (p, k) { cl.push({ name: "A002C001.R3D " + k, start: at, source: p, src: "take1" }); at += p.length / F.SR; });
+    // A different take on the same track straight after: levelled on its own, as before.
+    cl.push({ name: "other.wav", start: at + 0.2, source: scale(decode(TONY_A), -8), src: "take2" });
+    t.push({ name: "MARTINV", clips: cl });
+    var h = F.load({ name: "Ep 3", layout: t, deadAmplify: true });
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r = await mod.actions.run({ tracks: "A5", target: -16, ame: false });
+    assert.equal(r.ok, true, r.error);
+    var tr = h.P.project.activeSequence.audioTracks[4].clips, g = [];
+    for (var q = 0; q < tr.numItems; q++) {
+      var lv = tr[q]._level, vs = lv._tv ? lv._keys.map(function (k) { return db(k.v); }) : [db(lv._value)];
+      var boost = tr[q]._hl().reduce(function (s, h2) { return s + h2.boost; }, 0);
+      g.push({ lo: Math.min.apply(null, vs) + boost, hi: Math.max.apply(null, vs) + boost, mid: (Math.min.apply(null, vs) + Math.max.apply(null, vs)) / 2 + boost });
+    }
+    console.log("take pieces, gain (Volume + Input Boost): " + JSON.stringify(g.map(function (y) { return [Math.round(y.lo * 10) / 10, Math.round(y.hi * 10) / 10]; })) + " | " + r.summary);
+    var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    // Where one piece ends and the next starts (same take): 2 dB apart at most (+ 0.6 for corrections).
+    for (var k = 1; k < 6; k++) {
+      var end = tr[k - 1]._level, start = tr[k]._level;
+      var e = (end._tv ? db(end._keys[end._keys.length - 1].v) : db(end._value)) + tr[k - 1]._hl().reduce(function (s, h2) { return s + h2.boost; }, 0);
+      var s0 = (start._tv ? db(start._keys[0].v) : db(start._value)) + tr[k]._hl().reduce(function (s, h2) { return s + h2.boost; }, 0);
+      assert.ok(Math.abs(e - s0) <= 2.6, "cut " + k + ": " + e.toFixed(1) + " -> " + s0.toFixed(1) + " dB");
+    }
+    // The no-speech piece is levelled with its take (was left at 0 dB, ~16 dB under it).
+    var ns = rep.levelled.filter(function (c) { return c.takeOnly; });
+    assert.ok(ns.length >= 1, "no-speech piece levelled with its take");
+    assert.ok(Math.abs(g[3].mid - g[2].mid) <= 2.6 && Math.abs(g[3].mid - g[4].mid) <= 2.6, "room tone piece " + g[3].mid.toFixed(1) + " vs " + g[2].mid.toFixed(1) + " / " + g[4].mid.toFixed(1));
+    // The faint-word piece stays with its take (it was boosted ~11 dB over its neighbours).
+    assert.ok(Math.abs(g[1].mid - g[0].mid) <= 2.6 && Math.abs(g[1].mid - g[2].mid) <= 2.6, "faint piece " + g[1].mid.toFixed(1) + " vs " + g[0].mid.toFixed(1) + " / " + g[2].mid.toFixed(1));
+    // The other take is levelled on its own.
+    assert.equal(rep.levelled.filter(function (c) { return !c.take; }).length, 1);
+    assert.equal(rep.noSpeech.length, 0);
+    assert.deepEqual(rep.outside, [], JSON.stringify(rep.outside));
+  } finally { process.env.HOME = REAL_HOME; }
+});

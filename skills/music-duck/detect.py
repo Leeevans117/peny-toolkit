@@ -195,11 +195,16 @@ def analyse(job):
         live = mm[mm > -70]
         floor = floors.get(c["id"])
         if floor is None:
-            floor = float(np.percentile(live, FLOOR_PCT)) if len(live) else -70.0
+            # No source to read the floor from (a rendered NAT track, 15 Dec 2026): CONTEXT s
+            # of the render either side of the clip, as the source would have given.
+            c0, c1 = max(0, k0 - int(CONTEXT / HOP)), min(n_all, k1 + int(CONTEXT / HOP))
+            wide = M[c0:c1]; wide = wide[wide > -70]
+            pool = wide if len(wide) >= len(live) else live
+            floor = float(np.percentile(pool, FLOOR_PCT)) if len(pool) else -70.0
         loud = (mm > floor + FLOOR_UP) & (mm > ABS_MIN)
         vad = vad_frames(x, k0 * HOP, k1 * HOP)[:k1 - k0] if (loud.any() or job.get("debug")) else np.zeros(k1 - k0)
         mask = loud & (vs >= VOICE_SHARE) & (vad >= VAD_MIN)
-        rec = {"id": c["id"], "floor": round(floor, 1), "regions": regions(mask, k0 * HOP), "frames": int(k1 - k0)}
+        rec = {"id": c["id"], "floor": round(floor, 1), "regions": regions(mask, k0 * HOP), "frames": int(k1 - k0), "live": int(len(live))}
         if job.get("debug"):
             rec["debug"] = {"M": [round(v, 1) for v in mm], "voice": [round(float(v), 2) for v in vs], "vad": [round(float(v), 2) for v in vad]}
         res.append(rec)
