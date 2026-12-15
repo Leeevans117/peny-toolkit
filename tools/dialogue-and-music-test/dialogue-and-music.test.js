@@ -147,12 +147,12 @@ test("Dialogue peaks up to: handed to Level Dialogue; a value it cannot read, or
   } finally { h.done(); }
 });
 
-test("Gentle limiter, baseline 0, shared boost, only listed, Media Encoder: always on with no tick boxes (Lee, 14 Dec)", async function () {
+test("Gentle limiter, baseline 0, only listed, Media Encoder always on, shared boost off with no tick boxes (Lee, 14 Dec)", async function () {
   var h = harness({});
   try {
     await h.mod.actions.run({});
     var p = h.calls[1].p;
-    assert.equal(p.limit, true); assert.equal(p.zeroBase, true); assert.equal(p.sharedBoost, true); assert.equal(p.onlyListed, true); assert.equal(p.ame, true);
+    assert.equal(p.limit, true); assert.equal(p.zeroBase, true); assert.equal(p.sharedBoost, false); // Volume first, no shared boost (Lee, 15 Dec 15:24) assert.equal(p.onlyListed, true); assert.equal(p.ame, true);
     h.calls.length = 0;
     await h.mod.actions.run({ limit: false });
     assert.equal(h.calls[1].p.limit, false);
