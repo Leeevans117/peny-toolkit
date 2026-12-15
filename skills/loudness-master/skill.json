@@ -1,7 +1,7 @@
 {
   "id": "loudness-master",
   "name": "Mastering",
-  "description": "Masters the active sequence's whole mix to a delivery loudness, the way Mike Russell's mix-track method does: a Hard Limiter whose Input Boost is raised until the mix measures the target. Here it goes on a new \"<sequence> MASTER YouTube TOOLKIT COPY\" sequence that holds the active sequence nested as one clip, so no clip of the original changes. Each pass renders the master to a wav and measures it (EBU R128: integrated LUFS and true peak) until it lands on target. Nothing is saved.",
+  "description": "Masters the active sequence's whole mix to a delivery loudness, the way Mike Russell's mix-track method does: a Hard Limiter whose Input Boost is raised until the mix measures the target. Here it goes on a new \"<sequence> MASTER YouTube TOOLKIT COPY\" sequence that holds the active sequence nested as one clip, so no clip of the original changes. Each pass renders the master to a wav and measures it (EBU R128: integrated LUFS and true peak) until it lands on target. Nothing is saved. Submixes (Lee, 15 Dec 2026): with \"Make Dialogue, Music and SFX submixes first\" ticked (the default) the master is made from a MIX: three copies of the sequence, \"<S> STEM Dialogue / Music / SFX TOOLKIT COPY\", each holding only its own tracks (SFX = every audio track that is neither dialogue nor music), nested on A1 Dialogue, A2 Music and A3 SFX of \"<S> MIX TOOLKIT COPY\". Each stem clip is a submix: turn it up or down, or put effects on it, in the MIX. Premiere's own submix tracks can't be routed by a script, so they are not used. \"Make submixes\" does only that part. Run Mastering on an existing MIX and it is used as it is (your stem moves kept).",
   "order": 7.5,
   "icon": "icon.svg",
   "tint": [
@@ -17,6 +17,31 @@
       "label": "Master for YouTube (-14 LUFS)",
       "style": "primary",
       "confirm": "Master the active sequence for YouTube (-14 LUFS integrated, true peak at or under -1 dBTP)? A sequence named \"<active sequence> MASTER YouTube TOOLKIT COPY\" is made (or reused) in the same bin with the active sequence nested in it as one clip; that nest gets one Hard Limiter whose Input Boost is set by measuring renders of the master, up to five passes. The active sequence and its clips are not changed, and nothing is saved."
+    },
+    {
+      "id": "submixes",
+      "label": "Make submixes only",
+      "style": "secondary"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "dialogueTracks",
+      "label": "Dialogue tracks",
+      "type": "tracks",
+      "default": "A5-A18"
+    },
+    {
+      "id": "musicTracks",
+      "label": "Music tracks",
+      "type": "tracks",
+      "default": "A1-A4"
+    },
+    {
+      "id": "stems",
+      "type": "checkbox",
+      "label": "Make Dialogue, Music and SFX submixes first (SFX: every other audio track)",
+      "default": true
     }
   ]
 }
