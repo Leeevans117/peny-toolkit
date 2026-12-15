@@ -58,7 +58,7 @@ function note(c, extra) { return "A" + (c.track + 1) + " | " + c.a.toFixed(3) + 
 var DEFAULT_TARGET = -16, TARGET = DEFAULT_TARGET, BOOST_MAX = 40, OFF = 1.5;
 // Volume baseline 0 dB (Lee, 14 Dec 2026 23:30): VMAX is the highest the clip's Volume base goes;
 // past it the raise is our Hard Limiter's Input Boost. 15 (Volume's top) when the box is unticked.
-var ZERO = false, VMAX = 15;
+var ZERO = false, VMAX = 15, VOLFIRST = true;
 // One Input Boost for every clip (Lee, 14 Dec 2026 23:35); corrections then move Volume only (up to
 // +15) so the shared boost stays the same on every clip.
 var SHARED = false; // OFF: dB from TARGET that counts as off
@@ -76,7 +76,10 @@ var DEFAULT_PEAK = -1, PEAK_MAX = DEFAULT_PEAK;
 // Lee, 14 Dec 2026 22:47 ("level discrepancy... fix this"): lines whose loudest word peaks 15-18 dB
 // over their speech could not reach -14 under -1 dBFS and dropped 3-6 dB at cuts. The limiter is on
 // by default again (checkbox gentleLimit), at -1 dBFS and taking 4 dB at most (the -6 run took ~9).
-var LIMIT = false, LIMIT_MAX = 4, LIMIT_PEAK = -1;
+// Lee, 15 Dec 2026 15:24 ("overly compressed by the limiter"): his 14:40 run planned the full 4 dB
+// of limiting on 127 of 229 lines (196 limited). Now 1.5 dB at most: a line whose loudest word
+// would need more sits that much under target instead of being squashed.
+var LIMIT = false, LIMIT_MAX = 1.5, LIMIT_PEAK = -1;
 var PUMP_DB = 3; // as analyse.py: room tone moving more than this between a clip's pauses is marked
 // Always on unless a caller (tests) passes false (Lee, 14 Dec 2026: no tick boxes).
 function limitOn(params) { return params.gentleLimit !== undefined ? params.gentleLimit !== false : params.limit !== false; }
@@ -177,7 +180,7 @@ module.exports = function (api) {
       });
       // The render of In to Out starts at In: clip times move by In and back.
       var off = range ? range.a : 0;
-      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, target: TARGET, peakMax: PEAK_MAX, limit: LIMIT, limitMax: LIMIT_MAX, zeroBase: ZERO, sharedBoost: SHARED, clips: clips.map(function (c) {
+      child.stdin.end(JSON.stringify({ mode: mode, wav: wav, ffmpeg: t.ff, target: TARGET, peakMax: PEAK_MAX, limit: LIMIT, limitMax: LIMIT_MAX, zeroBase: ZERO && !VOLFIRST, sharedBoost: SHARED, clips: clips.map(function (c) {
         var x = {}; for (var k in c) if (c.hasOwnProperty(k)) x[k] = c[k];
         x.a = c.a - off; x.b = c.b - off;
         return x;
@@ -353,7 +356,12 @@ module.exports = function (api) {
     if (tg === null) return Promise.resolve({ ok: false, error: "Target loudness \"" + params.target + "\" not understood (-30 to -6 LUFS, e.g. -16). Nothing was changed." });
     if (pk === null) return Promise.resolve({ ok: false, error: "Dialogue peaks up to \"" + params.peakMax + "\" not understood (-12 to 0 dBFS, e.g. -6). Nothing was changed." });
     TARGET = tg; PEAK_MAX = pk; LIMIT = limitOn(params);
-    ZERO = params.zeroBase !== false; SHARED = params.sharedBoost !== false; VMAX = ZERO && !SHARED ? 0 : 15;
+    // Lee, 15 Dec 2026 15:24: "push it as far up as we can go with the volume on the clip then
+    // boost it to the correct point with the limiter". Volume first, up to +15 dB, per clip; only
+    // the rest is the Hard Limiter's Input Boost, so most clips get no limiter at all. Clips still
+    // start from a flat 0 dB Volume (zeroBase, Lee 14 Dec 23:30). The shared boost is off.
+    ZERO = params.zeroBase !== false; SHARED = params.sharedBoost === true;
+    VOLFIRST = params.volumeFirst !== false; VMAX = ZERO && !SHARED && !VOLFIRST ? 0 : 15;
     useAme = params.ame !== false; lock = null; renderLog = [];
     var t = tools(), main = parseTracks(params.tracks, "A5-A16"), mixed = params.onlyListed !== false ? [] : parseTracks(params.check, "A18, A19"), dir;
     // "Only the dialogue tracks listed" (Lee, 12 Dec 20:51): the mixed tracks are skipped, so

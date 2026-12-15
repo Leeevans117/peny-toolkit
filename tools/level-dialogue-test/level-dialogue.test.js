@@ -599,7 +599,7 @@ test("pump check: room tone lifted 6 dB in one pause only is caught; an even lif
 });
 
 // Lee, 14 Dec 2026 23:30: "the channel volume to have a nice baseline of 0DB then alter from there".
-test("Volume baseline 0 dB (default): old Volume +10 with keys cleared, Volume moves around 0, raise in the Input Boost, on target", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
+test("Volume baseline 0 dB with volumeFirst off (14 Dec 23:30 mode): old Volume +10 with keys cleared, Volume moves around 0, raise in the Input Boost, on target", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 300000 }, async function () {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue zero "));
   process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
   process.env.HOME = home;
@@ -614,7 +614,7 @@ test("Volume baseline 0 dB (default): old Volume +10 with keys cleared, Volume m
     o[1]._level._value = Math.pow(10, (12 - 15) / 20);
     delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
     var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-    var r = await mod.actions.run({ tracks: "A5", target: -16, ame: false, sharedBoost: false });
+    var r = await mod.actions.run({ tracks: "A5", target: -16, ame: false, sharedBoost: false, volumeFirst: false });
     assert.equal(r.ok, true, r.error);
     var copy = h.P.project.activeSequence, tr = copy.audioTracks[4].clips;
     [0, 1].forEach(function (q) {
@@ -631,7 +631,7 @@ test("Volume baseline 0 dB (default): old Volume +10 with keys cleared, Volume m
 });
 
 // Lee, 14 Dec 2026 23:35: "the hard limiter is different on every clip. Can it just average out".
-test("same Input Boost on every clip (default): one shared value, Volume makes up each clip's difference, all on target", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 400000 }, async function () {
+test("same Input Boost on every clip (sharedBoost on, 14 Dec 23:35 mode): one shared value, Volume makes up each clip's difference, all on target", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 400000 }, async function () {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue shared "));
   process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
   process.env.HOME = home;
@@ -644,7 +644,7 @@ test("same Input Boost on every clip (default): one shared value, Volume makes u
     var h = F.load({ name: "Ep 1", layout: t, deadAmplify: true });
     delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
     var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
-    var r = await mod.actions.run({ tracks: "A5", target: -16, ame: false });
+    var r = await mod.actions.run({ tracks: "A5", target: -16, ame: false, sharedBoost: true });
     assert.equal(r.ok, true, r.error);
     var tr = h.P.project.activeSequence.audioTracks[4].clips, boosts = [], vols = [];
     for (var q = 0; q < tr.numItems; q++) {
@@ -713,5 +713,44 @@ test("one take cut into pieces (same source, side by side): gain moves 2 dB at m
     assert.equal(rep.levelled.filter(function (c) { return !c.take; }).length, 1);
     assert.equal(rep.noSpeech.length, 0);
     assert.deepEqual(rep.outside, [], JSON.stringify(rep.outside));
+  } finally { process.env.HOME = REAL_HOME; }
+});
+
+
+// Lee, 15 Dec 2026 15:24: "push it as far up as we can go with the volume on the clip then boost it
+// to the correct point with the limiter. Seems overly compressed by the limiter."
+test("default: Volume first up to +15 dB, Input Boost only past it, limiter only where needed and taking 1.5 dB at most", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 400000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue volfirst "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    // Needs ~+6, ~+12, ~+26 (past Volume's top), and one already loud.
+    var srcs = [scale(decode(TONY_A), -4), decode(CHRIS_LONG), scale(decode(LAURA), -10), scale(decode(TONY_B), 8)], at = 1, cl = [];
+    srcs.forEach(function (x, k) { cl.push({ name: "v" + k + ".wav", start: at, source: x }); at += x.length / F.SR + 0.5; });
+    t.push({ name: "IV", clips: cl });
+    var h = F.load({ name: "Ep 1", layout: t, deadAmplify: true });
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r = await mod.actions.run({ tracks: "A5", target: -16, ame: false });
+    assert.equal(r.ok, true, r.error);
+    var tr = h.P.project.activeSequence.audioTracks[4].clips, rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8")), rows = [];
+    for (var q = 0; q < tr.numItems; q++) {
+      var lv = tr[q]._level, vs = lv._tv ? lv._keys.map(function (k) { return db(k.v); }) : [db(lv._value)];
+      rows.push({ vtop: Math.max.apply(null, vs), hl: tr[q]._hl().map(function (x) { return x.boost; }) });
+    }
+    console.log("volume first: " + JSON.stringify(rows) + " | " + r.summary);
+    assert.ok(rep.levelled.every(function (c) { return c.shared === undefined; }), "no shared boost");
+    rows.forEach(function (x, k) {
+      var b = x.hl.reduce(function (s2, y) { return s2 + y; }, 0);
+      // A boost only when Volume is at its top.
+      if (b > 0.05) assert.ok(x.vtop >= 14.9, "clip " + k + " boost " + b + " with Volume only " + x.vtop);
+    });
+    // The loud line: Volume alone gets it there, no Input Boost.
+    assert.ok(rows[3].vtop < 14.9 && rows[3].hl.every(function (y) { return y < 0.05; }), "loud line " + JSON.stringify(rows[3]));
+    assert.ok(rows[2].hl.length === 1 && rows[2].hl[0] > 5, "the very quiet line is boosted past +15: " + JSON.stringify(rows[2]));
+    rep.levelled.forEach(function (c) { if (c.limit) assert.ok(c.limitBy <= 1.55, "planned limiting " + c.limitBy + " dB at " + c.a); });
+    assert.deepEqual(rep.clipping, [], JSON.stringify(rep.clipping));
   } finally { process.env.HOME = REAL_HOME; }
 });

@@ -328,9 +328,11 @@ def plan(wav, clips, ffmpeg='ffmpeg'):
         # every cut of the take stays within TAKE_STEP dB.
         pin=(lambda g: ([g[0][:2]+[0.0]]+g[1:-1]+[g[-1][:2]+[0.0]] if len(g)>1 else [g[0][:2]+[0.0]]) if g else g) if r.get('take') else (lambda g: g)
         segs=pin(ride(ms,want,lim)) if c.get('ride') and b-a>=RIDE_MIN else []
-        if segs:                            # a loud word past CUT_MAX: the whole clip comes down instead
+        for _ in range(4):                  # a loud word past CUT_MAX: the whole clip comes down instead
+            if not segs: break              # (again until it fits: the rides change with the level)
             ex=over(ms,segs,want,lim)
-            if ex>0.05: want-=ex; segs=pin(ride(ms,want,lim))
+            if ex<=0.05: break
+            want-=ex; segs=pin(ride(ms,want,lim))
         if segs and max(o for _,_,o in segs)-min(o for _,_,o in segs)<0.05:
             want+=segs[0][2]; segs=[]       # one value throughout: that is just the clip's level
         if not segs:                        # no rides to hold a loud word down: the whole clip stops short
