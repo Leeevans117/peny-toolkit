@@ -9,6 +9,14 @@
 //   "render"  - on a MASTER sequence: renders its whole audio, tracks as they are, to a 32-bit float
 //               wav with exportAsMediaDirect, then restores in/out.
 //   "marker"  - on a MASTER sequence: replaces the "Mastered " marker at 0 with params.name/comment.
+//   "stems"   - submixes (Lee, 15 Dec 2026): from the active sequence S makes three copies,
+//               "<S> STEM Dialogue / Music / SFX TOOLKIT COPY", each keeping only its own audio
+//               tracks' clips (params.dialogue / params.music: track indexes; SFX = every other
+//               audio track; Dialogue keeps the picture, Music and SFX have none), and
+//               "<S> MIX TOOLKIT COPY" holding the three nested on A1 Dialogue, A2 Music, A3 SFX.
+//               Premiere's submix tracks cannot be routed by script (no output routing in
+//               ExtendScript or UXP, checked 15 Dec 2026), so each stem nest is the submix: its
+//               own clip Volume, effects and fader track. S is never changed. Opens the MIX.
 //   "probe"   - read only: function names on the QE sequence and a QE audio track, and any
 //               master/Mix track QE or the DOM exposes (nothing is added).
 // Hard Limiter values (measured by render for Sound Pass on Premiere 26.5.2, 3 Oct 2026):
@@ -20,6 +28,8 @@
   // edits run only on a sequence whose name ends TOOLKIT COPY.
   var MASTER_RE = / MASTER [^\/]+ TOOLKIT COPY$/;
   var MARK = "Mastered ";
+  var MIX_RE = / MIX TOOLKIT COPY$/;
+  var STEMS = ["Dialogue", "Music", "SFX"];
 
   T.skills["loudness-master"] = function (params) {
     var action = params.action || "prepare";
@@ -29,6 +39,7 @@
     if (!seq) return T.fail(params.sequenceId ? "The MASTER sequence is no longer in the open project; nothing was changed." : "No active sequence. Open the sequence to master first.");
     if (action === "prepare") return prepare(seq, params);
     if (action === "probe") return probe(seq, params);
+    if (action === "stems") return stems(seq, params);
     if (!MASTER_RE.test(String(seq.name)) || !T.isToolkitCopy(seq)) return T.fail("\"" + seq.name + "\" is not a MASTER sequence; only the master is changed.");
     if (action === "limit") return limit(seq, params);
     if (action === "render") return render(seq, params);
@@ -163,6 +174,125 @@
     if (!nestClips.length) return T.fail("\"" + name + "\" has no audio clip of \"" + srcName + "\".", d);
     if (others) return T.fail("\"" + name + "\" has " + others + " audio clip(s) besides the nest; the master must hold only the nest.", d);
     return T.ok((made ? "Made" : "Reusing") + " \"" + name + "\" (" + nestClips.length + " nest audio clip(s)).", d);
+  }
+
+  function uniqueName(name) {
+    var want = name + " " + T.COPY_SUFFIX;
+    for (var n = 2; T.sequenceNameExists(want) && n < 100; n++) want = name + " (" + n + ") " + T.COPY_SUFFIX;
+    return want;
+  }
+  function stemOf(projectItem) {
+    var s = sequenceForItem(projectItem);
+    if (!s) return null;
+    var m = / STEM (Dialogue|Music|SFX)( \(\d+\))? TOOLKIT COPY$/.exec(String(s.name));
+    return m ? { seq: s, key: m[1] } : null;
+  }
+  function audioCount(seq) { var n = 0; for (var t = 0; t < seq.audioTracks.numTracks; t++) n += seq.audioTracks[t].clips.numItems; return n; }
+  function videoCount(seq) { var n = 0; for (var t = 0; t < seq.videoTracks.numTracks; t++) n += seq.videoTracks[t].clips.numItems; return n; }
+  function openSeq(seq) {
+    for (var r = 0; r < 12; r++) {
+      var act = T.activeSequence();
+      if (act && String(act.sequenceID) === String(seq.sequenceID)) return true;
+      try { app.project.openSequence(String(seq.sequenceID)); } catch (e) {}
+      try { if (r > 2) app.project.activeSequence = seq; } catch (e2) {}
+      $.sleep(250);
+    }
+    return false;
+  }
+  // The MIX's stem clips: {Dialogue: {track, nodeId, stemId}, ...}.
+  function mixStems(mix) {
+    var out = {}, n = 0;
+    for (var t = 0; t < mix.audioTracks.numTracks; t++) {
+      var cl = mix.audioTracks[t].clips;
+      for (var c = 0; c < cl.numItems; c++) {
+        var st = stemOf(cl[c].projectItem);
+        if (st && !out[st.key]) { out[st.key] = { track: t, nodeId: String(cl[c].nodeId), stem: String(st.seq.name), stemId: String(st.seq.sequenceID), start: cl[c].start.seconds, end: cl[c].end.seconds }; n++; }
+      }
+    }
+    out.count = n;
+    return out;
+  }
+
+  function stems(src, params) {
+    var srcName = String(src.name);
+    if (MASTER_RE.test(srcName)) return T.fail("\"" + srcName + "\" is a master. Open the sequence to make submixes of.");
+    if (MIX_RE.test(srcName)) {
+      // Already a MIX: used as it is (Lee may have mixed the stems by hand).
+      var have = mixStems(src);
+      if (have.count !== 3) return T.fail("\"" + srcName + "\" is a MIX but holds " + have.count + " of the 3 stems.", { stems: have });
+      return T.ok("Using \"" + srcName + "\" as it is (Dialogue, Music and SFX stems).", { mix: srcName, mixId: String(src.sequenceID), made: false, stems: have });
+    }
+    var dlg = {}, mus = {}, i, t;
+    for (i = 0; i < (params.dialogue || []).length; i++) dlg[params.dialogue[i]] = true;
+    for (i = 0; i < (params.music || []).length; i++) { if (dlg[params.music[i]]) return T.fail("A" + (params.music[i] + 1) + " is in both the dialogue and the music tracks."); mus[params.music[i]] = true; }
+    var srcId = String(src.sequenceID), before = T.fingerprint(src);
+    var base = T.isToolkitCopy(src) ? srcName.substr(0, srcName.length - T.COPY_SUFFIX.length).replace(/\s+$/, "") : srcName;
+    var made = [], d = { source: srcName, sourceId: srcId, stems: {} };
+    for (var g = 0; g < STEMS.length; g++) {
+      var key = STEMS[g];
+      var r = T.duplicateSequence(T.findSequenceById(srcId));
+      if (!r.ok) return T.fail("Could not copy \"" + srcName + "\" for the " + key + " stem: " + r.error, d);
+      var st = T.findSequenceById(r.details.copyId), name = uniqueName(base + " STEM " + key);
+      st.name = name;
+      if (String(st.name) !== name && st.projectItem) st.projectItem.name = name;
+      var removed = 0, keptTracks = [];
+      for (t = 0; t < st.audioTracks.numTracks; t++) {
+        var keep = key === "Dialogue" ? !!dlg[t] : key === "Music" ? !!mus[t] : !dlg[t] && !mus[t];
+        var cl = st.audioTracks[t].clips;
+        if (keep) { if (cl.numItems) keptTracks.push("A" + (t + 1)); continue; }
+        for (var c = cl.numItems - 1; c >= 0; c--) { cl[c].remove(false, false); removed++; }
+      }
+      if (key !== "Dialogue") for (t = 0; t < st.videoTracks.numTracks; t++) { var vc = st.videoTracks[t].clips; for (var v = vc.numItems - 1; v >= 0; v--) { vc[v].remove(false, false); removed++; } }
+      st = T.findSequenceById(r.details.copyId);
+      // Read back: nothing left on the tracks that are not this stem's.
+      for (t = 0; t < st.audioTracks.numTracks; t++) {
+        var k2 = key === "Dialogue" ? !!dlg[t] : key === "Music" ? !!mus[t] : !dlg[t] && !mus[t];
+        if (!k2 && st.audioTracks[t].clips.numItems) return T.fail("The " + key + " stem still has clips on A" + (t + 1) + " after removing them.", d);
+      }
+      if (key !== "Dialogue" && videoCount(st)) return T.fail("The " + key + " stem still has picture after removing it.", d);
+      d.stems[key] = { name: String(st.name), id: String(st.sequenceID), tracks: keptTracks, audioClips: audioCount(st), removed: removed };
+      made.push(st);
+    }
+    var after = T.fingerprint(T.findSequenceById(srcId));
+    if (after.hash !== before.hash || after.clips !== before.clips) return T.fail("\"" + srcName + "\" changed while its stems were made; check it (undo).", d);
+    // The MIX: the Dialogue stem with its picture, then Music and SFX on the next audio tracks.
+    var mixName = uniqueName(base + " MIX"), bin = binOf(app.project.rootItem, String(src.projectItem.nodeId), 0) || app.project.rootItem, err = null;
+    try { app.project.createNewSequenceFromClips(mixName, [made[0].projectItem], bin); } catch (e) { err = String(e); }
+    var mix = sequenceByName(mixName);
+    if (!mix) return T.fail("Could not make \"" + mixName + "\" with createNewSequenceFromClips" + (err ? ": " + err : "") + ".", d);
+    d.mix = mixName; d.mixId = String(mix.sequenceID);
+    if (!openSeq(mix)) return T.fail("\"" + mixName + "\" was made but could not be opened.", d);
+    var have0 = mixStems(mix);
+    if (!have0.Dialogue) return T.fail("\"" + mixName + "\" has no Dialogue stem audio.", d);
+    var used = {}; used[have0.Dialogue.track] = true;
+    for (g = 1; g < STEMS.length; g++) {
+      var to = -1;
+      for (t = 0; t < mix.audioTracks.numTracks; t++) if (!used[t] && mix.audioTracks[t].clips.numItems === 0) { to = t; break; }
+      if (to < 0) {
+        app.enableQE();
+        var qs = qe.project.getActiveSequence(), n0 = mix.audioTracks.numTracks;
+        // addTracks(video count, video index, audio count, audio type, audio index, submix count, submix type, submix index)
+        try { qs.addTracks(0, mix.videoTracks.numTracks, 1, 1, n0, 0, 0, 0); } catch (eA) {}
+        mix = T.findSequenceById(d.mixId);
+        if (mix.audioTracks.numTracks !== n0 + 1) return T.fail("Premiere did not add an audio track to \"" + mixName + "\" for the " + STEMS[g] + " stem.", d);
+        to = n0;
+      }
+      mix.audioTracks[to].overwriteClip(made[g].projectItem, 0);
+      mix = T.findSequenceById(d.mixId);
+      var have = mixStems(mix);
+      if (!have[STEMS[g]]) return T.fail("Premiere did not put the " + STEMS[g] + " stem on \"" + mixName + "\" (tried A" + (to + 1) + ").", d);
+      used[have[STEMS[g]].track] = true;
+    }
+    var fin = mixStems(mix), names = [];
+    for (g = 0; g < STEMS.length; g++) {
+      var at = fin[STEMS[g]];
+      // Track names say which stem is which, where Premiere lets a script rename a track.
+      try { mix.audioTracks[at.track].name = STEMS[g]; } catch (eN) {}
+      names.push("A" + (at.track + 1) + " " + STEMS[g] + (String(mix.audioTracks[at.track].name) === STEMS[g] ? "" : " (track name not set)"));
+      if (Math.abs(at.start) > 0.01) return T.fail("The " + STEMS[g] + " stem landed at " + T.fmt(at.start) + ", not at the start.", d);
+    }
+    d.layout = names; d.stemsOnMix = fin; d.made = true;
+    return T.ok("Made \"" + mixName + "\": " + names.join(", ") + ".", d);
   }
 
   // params.clips: [{track, nodeId}], params.bypass, params.boost, params.max (Hard Limiter values 0..1).
