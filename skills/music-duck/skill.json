@@ -15,47 +15,84 @@
     {
       "id": "musicTracks",
       "label": "Music tracks",
-      "placeholder": "A1-A4"
+      "type": "tracks",
+      "default": "A1-A4"
     },
     {
       "id": "dialogueTracks",
-      "label": "Dialogue tracks (the one named NAT is read for speech)",
-      "placeholder": "A5-A17"
+      "label": "Dialogue tracks",
+      "type": "tracks",
+      "default": "A5-A18"
     },
     {
       "id": "dipDb",
-      "label": "Music Volume under dialogue, dB (on -6 dB clip gain)",
-      "placeholder": "-14"
+      "label": "Music Volume under dialogue",
+      "type": "slider",
+      "min": -40,
+      "max": 0,
+      "step": 0.5,
+      "default": -14,
+      "unit": "dB"
     },
     {
       "id": "downRamp",
-      "label": "Fade down, s",
-      "placeholder": "0.6"
+      "label": "Fade down",
+      "type": "slider",
+      "min": 0,
+      "max": 3,
+      "step": 0.1,
+      "default": 0.6,
+      "unit": "s"
     },
     {
       "id": "fadeInto",
-      "label": "Fade down ends this far into the line, s (music overlaps the first word)",
-      "placeholder": "0.4"
+      "label": "Fade down ends this far into the line",
+      "type": "slider",
+      "min": 0,
+      "max": 2,
+      "step": 0.1,
+      "default": 0.4,
+      "unit": "s"
     },
     {
       "id": "upRamp",
-      "label": "Fade up, s",
-      "placeholder": "0.6"
+      "label": "Fade up",
+      "type": "slider",
+      "min": 0,
+      "max": 3,
+      "step": 0.1,
+      "default": 0.6,
+      "unit": "s"
     },
     {
       "id": "upDelay",
-      "label": "Fade up starts this long after the line, s",
-      "placeholder": "0"
+      "label": "Fade up starts this long after the line",
+      "type": "slider",
+      "min": 0,
+      "max": 2,
+      "step": 0.1,
+      "default": 0,
+      "unit": "s"
     },
     {
       "id": "gapBump",
-      "label": "Short gap rise, dB (music comes up this much between close lines)",
-      "placeholder": "7"
+      "label": "Short gap rise",
+      "type": "slider",
+      "min": 0,
+      "max": 14,
+      "step": 0.5,
+      "default": 7,
+      "unit": "dB"
     },
     {
       "id": "gapFull",
-      "label": "Full rise if gap at least, s",
-      "placeholder": "3"
+      "label": "Full rise if gap at least",
+      "type": "slider",
+      "min": 0,
+      "max": 10,
+      "step": 0.5,
+      "default": 3,
+      "unit": "s"
     },
     {
       "id": "inOut",

@@ -297,6 +297,10 @@
     .switch input:focus-visible ~ .track { box-shadow: 0 0 0 2px var(--accent); }
 
     /* Segmented control: the chosen one is white (Peny), like the old dashboard */
+    .field > .flabel .sval { float: right; color: var(--text); font-variant-numeric: tabular-nums; margin-left: 8px; }
+    .row.slider { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+    .row.slider .slab { width: 34px; color: var(--dim); font-size: var(--fs-s); }
+    .row.slider input[type=range] { flex: 1; accent-color: var(--accent); min-height: 20px; }
     .segmented { display: flex; padding: 2px; background: var(--field); border: 1px solid var(--line); border-radius: var(--r-input); flex-wrap: wrap; }
     .segmented button { flex: 1; min-height: calc(var(--input) - 6px); background: none; border: 0; color: var(--dim); font-size: var(--fs-s); padding: 2px 8px;
                         border-radius: calc(var(--r-input) - 2px); cursor: pointer; white-space: nowrap; transition: background 0.15s var(--ease), color 0.15s; }
