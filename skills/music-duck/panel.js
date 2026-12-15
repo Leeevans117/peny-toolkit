@@ -154,7 +154,8 @@ module.exports = function (api) {
     function recover(d) {
       var byKey = {};
       nat.forEach(function (c) { byKey[c.key] = c; });
-      var miss = d.missing.map(function (m) { return byKey[m.id]; }).filter(Boolean);
+      // One entry per clip (a nest lists each piece it could not read).
+      var seen = {}, miss = d.missing.map(function (m) { return byKey[m.id]; }).filter(function (c) { if (!c || seen[c.key]) return false; seen[c.key] = true; return true; });
       var natTracks = rl.filter(function (x) { return x.role === "nat" && !x.muted; }).map(function (x) { return x.index; });
       var end = scan.clips.reduce(function (s, c) { return Math.max(s, c.end); }, 0);
       var spans = renderSpans(miss, end), got = {}, why = {};
@@ -165,8 +166,9 @@ module.exports = function (api) {
         chain = chain.then(function () {
           var wav = path.join(dir, "nat-render-" + (i + 1) + ".wav"), name = "NAT " + fmt(sp.a) + "-" + fmt(sp.b);
           say("Duck music: " + miss.length + " NAT clip(s) can't be read from their files; rendering " + name + " from Premiere to find the speech…");
-          return renderNat(sp, wav, natTracks, preset).then(function (via) {
-            return detect(python, { ffmpeg: ffmpeg, work: dir, wav: wav, clips: sp.clips.map(function (c) {
+          return renderNat(sp, wav, natTracks, preset).then(function (rr) {
+            var via = rr.via;
+            return detect(python, { ffmpeg: ffmpeg, work: dir, wav: rr.wav, clips: sp.clips.map(function (c) {
               return { id: c.key, start: c.start - sp.a, end: c.end - sp.a };
             }) }).then(function (r) {
               d.rendered.push({ from: sp.a, to: sp.b, via: via, clips: sp.clips.length });
@@ -191,13 +193,17 @@ module.exports = function (api) {
     // One render of the NAT tracks over sp: Media Encoder, then Premiere. -> "media encoder" | "premiere"
     function renderNat(sp, wav, tracks, preset) {
       var seqId = scan.sequenceId, base = { tracks: tracks, path: wav, range: { a: sp.a, b: sp.b }, preset: preset, sequenceId: seqId };
+      // Premiere's own render, to its own file (a Media Encoder job that timed out may still
+      // write the first one). Mutes it could not put back stop the run.
       function direct() {
-        try { fs.unlinkSync(wav); } catch (e) {}
-        var p = {}; for (var k in base) p[k] = base[k]; p.action = "render";
-        return jsx(p).then(function () {
-          var s = wavSeconds(wav);
+        var pw = wav.replace(/\.wav$/, "-premiere.wav");
+        try { fs.unlinkSync(pw); } catch (e) {}
+        var p = {}; for (var k in base) p[k] = base[k]; p.action = "render"; p.path = pw;
+        return api.evalSkill(p).then(function (r) {
+          if (!r.ok) throw { stop: r.error, fatal: !!(r.details && r.details.restored === false) };
+          var s = wavSeconds(pw);
           if (s === null || Math.abs(s - (sp.b - sp.a)) > Math.max(0.5, (sp.b - sp.a) * 0.01)) throw { stop: "the NAT render is " + (s === null ? "unreadable" : s.toFixed(1) + " s, not " + (sp.b - sp.a).toFixed(1) + " s") };
-          return "premiere";
+          return { via: "premiere", wav: pw };
         });
       }
       if (params.ame === false) return direct();
@@ -213,7 +219,7 @@ module.exports = function (api) {
             if (!rs.ok) throw { stop: "[restore] " + rs.error, fatal: true };
             var s = w.ok ? wavSeconds(wav) : null;
             if (!w.ok || s === null || Math.abs(s - dd.seconds) > Math.max(0.5, dd.seconds * 0.01)) return direct();
-            return "media encoder";
+            return { via: "media encoder", wav: wav };
           });
         });
       });
@@ -269,6 +275,8 @@ module.exports = function (api) {
         return { id: c.key, start: c.start, end: c.end, gainDb: typeof c.gainDb === "number" ? c.gainDb : 0, volume: c.volume, pieces: c.pieces };
       }) });
     }).then(function (d) {
+      // A nest whose parts could not all be followed (a nest in a nest) is rendered too.
+      if (d) nat.forEach(function (c) { if (c.partial && !d.missing.some(function (m) { return m.id === c.key; })) d.missing.push({ id: c.key, why: "nest in a nest" }); });
       if (!d || !d.missing || !d.missing.length) return d;
       return recover(d);
     }).then(function (d) {

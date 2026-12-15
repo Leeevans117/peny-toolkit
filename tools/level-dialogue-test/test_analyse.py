@@ -175,3 +175,12 @@ class Takes(unittest.TestCase):
         w = [tw[i][0] for i in range(3)]
         self.assertLessEqual(w[1], A.ceiling(True) - float(mss[1]['peak'].max()) + 1e-6)
         for a, b in zip(w, w[1:]): self.assertLessEqual(abs(a - b), A.TAKE_STEP + 1e-6, w)
+    def test_no_speech_piece_with_a_slam_holds_its_take_together(self):
+        # Review 15 Dec: room-tone piece with a door slam at -2 dBFS between two speech pieces.
+        cl = self.clips(3)
+        slam = piece([(3, None)]); slam['peak'][10:12] = -2.0
+        mss = [piece([(3, -30.0)]), slam, piece([(3, -30.0)])]
+        tw = A.take_wants(cl, mss)
+        w = [tw[i][0] for i in range(3)]
+        self.assertLessEqual(w[1], A.ceiling(True) + 2.0 + 1e-6)
+        for a, b in zip(w, w[1:]): self.assertLessEqual(abs(a - b), A.TAKE_STEP + 1e-6, w)

@@ -83,7 +83,8 @@ function limitOn(params) { return params.gentleLimit !== undefined ? params.gent
 function ceilingOf(c) { return PEAK_MAX + (LIMIT && c && c.lim ? LIMIT_MAX : 0); }
 // goalOf: a piece of a take (analyse.py TAKE_GAP) is aimed at its take's level, not TARGET, so a
 // correction never pulls it away from its neighbours again.
-function goalOf(c) { return typeof c.goal === "number" ? c.goal : TARGET; }
+// A piece Volume and the boost could not lift all the way (short_by) is aimed that much lower.
+function goalOf(c) { return typeof c.goal === "number" ? c.goal - (c.short_by || 0) : TARGET; }
 function outside(c) { var g = goalOf(c); return c.loudness !== null && c.loudness !== undefined && Math.abs(c.loudness - g) > OFF && !(c.loudness < g && c.peak > ceilingOf(c) - 0.6); }
 function fixBy(c) { return Math.min(goalOf(c) - c.loudness, ceilingOf(c) - c.peak); }
 
@@ -293,9 +294,12 @@ module.exports = function (api) {
     // peak still caps it.
     var takeFix = {};
     got.forEach(function (c) {
-      if (!c.take || c.edge || c.loudness === null) return;
+      if (!c.take || c.edge) return;
       var t2 = takeFix[c.take] || (takeFix[c.take] = { sum: 0, n: 0, cap: Infinity });
-      t2.sum += goalOf(c) - c.loudness; t2.n++; t2.cap = Math.min(t2.cap, ceilingOf(c) - c.peak);
+      // Every piece's peak caps the move, no-speech pieces too (they move with the take).
+      if (c.peak !== null && c.peak !== undefined) t2.cap = Math.min(t2.cap, ceilingOf(c) - c.peak);
+      if (c.loudness === null) return;
+      t2.sum += goalOf(c) - c.loudness; t2.n++;
     });
     function fixOf(c) {
       if (!c.take) return c.loudness !== null ? fixBy(c) : 0;
@@ -427,7 +431,15 @@ module.exports = function (api) {
     }).then(function () {
       report.checks = checks; report.ignored = ignored;
       var edges = report.levelled.filter(function (c) { return c.edge; }).length;
-      return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Hard Limiter Input Boost" + (LIMIT ? ", " + report.limited.length + " with a Hard Limiter at " + PEAK_MAX + " dB for their loudest words" : "") + "), " + report.needGain.length + " need gain, " + checks.length +
+      // Pieces of cut-up takes held near their take's level rather than on TARGET (Lee, 15 Dec
+      // 2026: no jumps at cuts), named when one sits more than OFF dB from TARGET.
+      function takesNote() {
+        var tp = report.levelled.filter(function (c) { return c.take; }), off = tp.filter(function (c) { return typeof c.goal === "number" && Math.abs(goalOf(c) - TARGET) > OFF; });
+        if (!tp.length) return "";
+        report.takeHeld = off.map(function (c) { return { track: c.track, a: c.a, goal: goalOf(c) }; });
+        return "; " + tp.length + " piece(s) of cut-up takes kept within " + 2 + " dB of each other" + (off.length ? " (" + off.length + " sit more than " + OFF + " dB off " + TARGET + " to stay with their take, most " + Math.max.apply(null, off.map(function (c) { return Math.abs(goalOf(c) - TARGET); })).toFixed(1) + " dB: " + off.slice(0, 4).map(function (c) { return "A" + (c.track + 1) + " " + tc(c.a); }).join(", ") + ")" : "");
+      }
+      return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Hard Limiter Input Boost" + (LIMIT ? ", " + report.limited.length + " with a Hard Limiter at " + PEAK_MAX + " dB for their loudest words" : "") + ")" + takesNote() + ", " + report.needGain.length + " need gain, " + checks.length +
         " to check (" + report.noSpeech.length + " with no clear speech, left as they were), " + ignored + " with no speech ignored, " + report.outside.length +
         " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed !== false ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ", " + (report.pumping || []).length + " with room tone moving over " + PUMP_DB + " dB between pauses (marked)" + ". Nothing saved.");
     });

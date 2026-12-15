@@ -506,3 +506,35 @@ test("a muted dialogue track with clips is named in the summary (its lines get n
   near(dbOf(lv.getValueAtTime({ seconds: 15 })), -14, 0.01);
   near(dbOf(lv.getValueAtTime({ seconds: 35 })), 0, 0.01);
 });
+
+// Review, 15 Dec 2026: a NAT nest holding a nest could not be followed to its files, so its speech
+// was never heard and the music played full over it. It is rendered from Premiere now.
+test("NAT nest with a nest inside: rendered from Premiere, music dips under its speech", { skip: !HAVE_TONY ? "speech source or ffmpeg not here" : false }, async function () {
+  var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "music duck nest "));
+  var deep = { name: "Deep", layout: [{ name: "Audio 1", clips: [{ name: "inner.wav", start: 0, end: 8 }] }] };
+  var natNest = { name: "NAT nest", layout: [{ name: "Audio 1", clips: [{ name: "deep-clip", start: 0, end: 8, get nest() { return deep.seq; } }] }] };
+  var L = [{ name: "Audio 1", clips: [{ name: "Song.wav", start: 0, end: 60, gain: -6 }] }];
+  for (var i = 2; i <= 16; i++) L.push({ name: "Audio " + i, clips: [] });
+  L.push({ name: "NAT + Dialogue", clips: [{ name: "nat-nest", start: 20, end: 28, get nest() { return natNest.seq; } }] });
+  var speech = pcm48(TONY_WAV, 241.48, 7.48), pcm = { "nat-nest": new Float32Array(Math.round(8 * 48000)) };
+  pcm["nat-nest"].set(speech.subarray(0, Math.min(speech.length, pcm["nat-nest"].length)), Math.round(0.3 * 48000));
+  var seen = [], h = F.load({ name: "Ep 3", layout: L, nested: [deep, natNest], render: renderer({ pcm: pcm, seen: seen }) });
+  var p = panelWith(h, tmp);
+  var r = await p.mod.actions.run({ dialogueTracks: "A5-A17", musicTracks: "A1", ame: false });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(seen.length, 1, "rendered once");
+  var lv = h.P.project.activeSequence.audioTracks[0].clips[0]._level;
+  near(dbOf(lv.getValueAtTime({ seconds: 21.5 })), -14, 0.01);
+  near(dbOf(lv.getValueAtTime({ seconds: 5 })), 0, 0.01);
+});
+
+test("Premiere render that can't put the mutes back stops the run (nothing more changed)", { skip: !FFMPEG ? "ffmpeg not here" : false }, async function () {
+  var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "music duck stuck "));
+  var base = renderer({ pcm: {} });
+  var h = F.load({ name: "Ep 3", layout: redLayout(tmp), render: function (s, out) { base(s, out); s.audioTracks[0].setMute = function () {}; } });
+  var p = panelWith(h, tmp);
+  var r = await p.mod.actions.run({ dialogueTracks: "A5-A17", musicTracks: "A1", ame: false });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /mutes were not restored/);
+  assert.ok(!h.P.mutations.some(function (m) { return /^addKey|^setValue|^staticClipGain|^timeVarying|^removeKey/.test(m); }), "no music changed: " + h.P.mutations.join(", "));
+});

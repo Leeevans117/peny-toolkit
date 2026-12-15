@@ -57,11 +57,13 @@
     function prepare() {
       var keep = {}, mutes = [], j, err = null;
       for (j = 0; j < params.tracks.length; j++) keep[params.tracks[j]] = true;
-      for (j = 0; j < seq.audioTracks.numTracks; j++) {
-        mutes.push(seq.audioTracks[j].isMuted() ? 1 : 0);
-        seq.audioTracks[j].setMute(keep[j] ? 0 : 1);
-      }
+      // Every mute and In/Out read before anything changes, so a failure part way can put them back.
+      for (j = 0; j < seq.audioTracks.numTracks; j++) mutes.push(seq.audioTracks[j].isMuted() ? 1 : 0);
       var saved = { mutes: mutes, oin: String(seq.getInPointAsTime().ticks), oout: String(seq.getOutPointAsTime().ticks) };
+      try {
+        for (j = 0; j < seq.audioTracks.numTracks; j++) seq.audioTracks[j].setMute(keep[j] ? 0 : 1);
+      } catch (e0) { err = "could not set track mutes: " + String(e0); }
+      if (err) return { saved: saved, seconds: params.range.b - params.range.a, err: err };
       try {
         seq.setInPoint(String(T.ticks(params.range.a))); seq.setOutPoint(String(T.ticks(params.range.b)));
         if (Math.abs(T.sec(seq.getInPointAsTime().ticks) - params.range.a) > 0.05 || Math.abs(T.sec(seq.getOutPointAsTime().ticks) - params.range.b) > 0.05)
@@ -91,7 +93,7 @@
     }
     var err = pr.err;
     if (!err) { try { seq.exportAsMediaDirect(params.path, params.preset, 1); } catch (e) { err = String(e); } }
-    if (!restore(pr.saved)) return T.fail("Track mutes were not restored; check the mute buttons.");
+    if (!restore(pr.saved)) return T.fail("Track mutes were not restored; check the mute buttons.", { restored: false });
     if (err || !new File(params.path).exists) return T.fail("Render failed: " + (err || "no file"));
     return T.ok("Rendered.", { seconds: pr.seconds });
   }
@@ -219,8 +221,12 @@
         if (curves[t] && !detail[t]) rec.volume = volumeCurve(it);
         if (detail[t]) {
           rec.volume = volumeCurve(it);
+          var n0 = notes.length;
           rec.pieces = nest ? nestedPieces(nest, it, notes)
             : [{ media: rec.media, "in": rec.inPoint, start: rec.start, end: rec.end, speed: rec.speed }];
+          // A nest with parts it could not follow (a nest in a nest): its files don't tell the
+          // whole story, so the panel renders it from Premiere instead (15 Dec 2026).
+          if (nest && notes.length > n0) rec.partial = true;
         }
         clips.push(rec);
       }

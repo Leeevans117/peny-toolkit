@@ -269,6 +269,10 @@ def take_wants(clips, mss):
             own=TARGET-emean(mss[i]['m'][mss[i]['speech']])
             w[i]=max(W-TAKE_DEV,min(W+TAKE_DEV,own))
         hs=[i for i in g if i in w]
+        # A no-speech piece of the take: its nearest speech neighbour's level.
+        for i in g:
+            if i not in w:
+                near=min(hs,key=lambda j: abs(g.index(j)-g.index(i))); w[i]=w[near]
         # Neighbours more than TAKE_STEP apart meet halfway (both move, so no piece is pushed far
         # from its own level to suit one neighbour); repeated until every step fits.
         for _ in range(200):
@@ -280,14 +284,11 @@ def take_wants(clips, mss):
             if not moved: break
         # Clipping guard per piece (its loudest moment), then neighbours only ever come DOWN to
         # stay within TAKE_STEP of a held piece, so the guard holds and the line stays smooth.
-        for i in hs: w[i]=min(w[i],ceiling(not clips[i].get('noBoost'))-float(mss[i]['peak'].max()))
-        for k in range(1,len(hs)): w[hs[k]]=min(w[hs[k]],w[hs[k-1]]+TAKE_STEP)
-        for k in range(len(hs)-2,-1,-1): w[hs[k]]=min(w[hs[k]],w[hs[k+1]]+TAKE_STEP)
-        for i in g:
-            if i in w: res[i]=(w[i],gid)
-            else:
-                near=min(hs,key=lambda j: abs(g.index(j)-g.index(i)))
-                res[i]=(w[near],gid)
+        # (no-speech pieces too: a door slam in room tone holds its piece, and the take follows).
+        for i in g: w[i]=min(w[i],ceiling(not clips[i].get('noBoost'))-float(mss[i]['peak'].max()))
+        for k in range(1,len(g)): w[g[k]]=min(w[g[k]],w[g[k-1]]+TAKE_STEP)
+        for k in range(len(g)-2,-1,-1): w[g[k]]=min(w[g[k]],w[g[k+1]]+TAKE_STEP)
+        for i in g: res[i]=(w[i],gid)
     return res
 
 def plan(wav, clips, ffmpeg='ffmpeg'):
@@ -309,6 +310,7 @@ def plan(wav, clips, ffmpeg='ffmpeg'):
             want=tw[ci][0]; lim=not c.get('noBoost')
             want=min(want,ceiling(lim)-float(ms['peak'].max()))
             r['take']=tw[ci][1]; r['takeOnly']=True
+            if LIMIT and lim and float(ms['peak'].max())+want>PEAK_MAX+0.05: r['limit']=True; r['limitBy']=round(float(ms['peak'].max())+want-PEAK_MAX,1)
             maxv=c.get('maxv',0.0)
             if c.get('noBoost') or (c.get('noNewBoost') and (c.get('boost') or 0)<=0):
                 dv=round(min(want,MAXV-maxv),2); boost=None; short=0.0; nob=True
