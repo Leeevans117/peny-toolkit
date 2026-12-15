@@ -47,20 +47,6 @@ function r2(x) { return Math.round(x * 100) / 100; }
 function localStamp(d) { function z(n) { return (n < 10 ? "0" : "") + n; } return d.getFullYear() + "-" + z(d.getMonth() + 1) + "-" + z(d.getDate()) + " " + z(d.getHours()) + ":" + z(d.getMinutes()); }
 function sign(x) { return (x > 0 ? "+" : "") + r1(x).toFixed(1); }
 
-// "A5-A18, A20" -> [4..17, 19] (track indexes); null when it cannot be read.
-function trackList(text, def) {
-  var s = String(text === undefined || text === null || !String(text).trim() ? def : text).toUpperCase().replace(/\s*-\s*/g, "-"), out = [], ok = true;
-  s.split(/[\s,;]+/).forEach(function (p) {
-    if (!p) return;
-    var m = /^A?(\d+)(?:-A?(\d+))?$/.exec(p);
-    if (!m) { ok = false; return; }
-    var a = +m[1], b = +(m[2] || m[1]);
-    if (a > b) { var x = a; a = b; b = x; }
-    for (var i = a; i <= b; i++) if (i >= 1 && out.indexOf(i - 1) < 0) out.push(i - 1);
-  });
-  return ok && out.length ? out : null;
-}
-
 var TARGETS = JSON.parse(fs.readFileSync(path.join(__dirname, "targets.json"), "utf-8"));
 
 module.exports = function (api) {
@@ -138,14 +124,15 @@ module.exports = function (api) {
       return Math.abs(row.integrated - target.integrated) <= target.tolerance && typeof row.truePeak === "number" && row.truePeak <= target.truePeak;
     }
 
-    // Submixes first (Lee, 15 Dec 2026): Dialogue, Music and SFX stems nested in a MIX, and the
-    // MIX is what gets mastered. Unticked, the active sequence is mastered as before.
-    var stemsOn = params.stems !== false, dl = trackList(params.dialogueTracks, "A5-A18"), mu = trackList(params.musicTracks, "A1-A4");
-    if (stemsOn && (!dl || !mu)) { busy = null; return Promise.resolve({ ok: false, error: "Dialogue or music tracks not understood; nothing was changed." }); }
+    // Submix tracks first (Lee, 15 Dec 2026, "Real submix tracks, I route"): on a sequence that
+    // is not a MIX yet, a "<S> MIX TOOLKIT COPY" with Dialogue, Music and SFX submix tracks is
+    // made and opened, and the run stops there so Lee can route the tracks in the Audio Track
+    // Mixer; pressed again on the MIX, the MIX is mastered. Unticked: masters as before.
     var stemsRes = null;
-    return (stemsOn ? (api.status(name + ": making the Dialogue, Music and SFX submixes…"), jsx({ action: "stems", dialogue: dl, music: mu })) : Promise.resolve(null)).then(function (s) {
+    return (params.submix !== false ? jsx({ action: "submix" }) : Promise.resolve(null)).then(function (s) {
       stemsRes = s;
-      if (s) { report.stems = s.details; api.log(name + ": " + s.summary); }
+      if (s && s.details && s.details.made) throw { made: s };
+      if (s) report.submix = s.details;
       return jsx({ action: "prepare", label: target.label });
     }).then(function (r) {
       prep = r.details;
@@ -215,7 +202,7 @@ module.exports = function (api) {
     }).then(function (f) {
       var b = report.before, ok = report.ok;
       fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report, null, 1));
-      var summary = (stemsRes ? stemsRes.summary + " " : "") + (ok ? "Mastered" : "Could not master") + " \"" + prep.source + "\" for " + target.label + " on \"" + prep.master + "\"" + (prep.made ? " (new)" : "") +
+      var summary = (ok ? "Mastered" : "Could not master") + " \"" + prep.source + "\" for " + target.label + " on \"" + prep.master + "\"" + (prep.made ? " (new)" : "") +
         ": " + r1(b.integrated).toFixed(1) + " LUFS / " + r1(b.truePeak).toFixed(1) + " dBTP as found → " + r1(f.integrated).toFixed(1) + " LUFS / " + r1(f.truePeak).toFixed(1) + " dBTP" +
         " (target " + target.integrated + " ±" + target.tolerance + " LUFS, ≤ " + target.truePeak + " dBTP; LRA " + r1(f.lra) + " LU)" +
         ". Hard Limiter: Input Boost " + sign(f.boostRead) + " dB, Maximum Amplitude " + r1(f.maxRead).toFixed(1) + " dB, " + (report.passes.length - 1) + " pass(es)" +
@@ -226,6 +213,11 @@ module.exports = function (api) {
       return { ok: ok, summary: summary, error: summary, details: { master: prep.master, source: prep.source, made: prep.made, workFolder: dir, before: b, final: f,
         passes: report.passes, cutRefused: report.cutRefused || null, tooLoud: report.tooLoud, marker: report.markerName } };
     }).catch(function (e) {
+      if (e && e.made) {
+        var m = e.made.summary + " Now route each track's output to Dialogue, Music or SFX in the Audio Track Mixer, then press " + name + " again on this MIX to master it. Nothing saved.";
+        api.status(m);
+        return { ok: true, summary: m, details: e.made.details };
+      }
       var msg = e && e.stop ? e.stop : name + " stopped: " + (e && e.message ? e.message : String(e));
       api.status(msg);
       if (dir) { try { report.error = msg; fs.writeFileSync(path.join(dir, "report.json"), JSON.stringify(report, null, 1)); } catch (e2) {} }
@@ -233,19 +225,17 @@ module.exports = function (api) {
     }).then(function (r) { if (task) task.done(!!r.ok); busy = null; return r; });
   }
 
-  // "Make submixes" alone: the stems and the MIX, no mastering.
+  // "Make submix tracks" alone.
   function submixes(params) {
     if (params.jsxAction) return master(TARGETS[0], params);
-    var dl = trackList(params.dialogueTracks, "A5-A18"), mu = trackList(params.musicTracks, "A1-A4");
-    if (!dl || !mu) return Promise.resolve({ ok: false, error: "Dialogue or music tracks not understood; nothing was changed." });
-    busy = "Make submixes";
-    api.status("Making the Dialogue, Music and SFX submixes…");
-    return api.evalSkill({ action: "stems", dialogue: dl, music: mu }).then(function (r) {
-      var out = r.ok ? { ok: true, summary: r.summary + " Nothing saved.", details: r.details } : { ok: false, error: "Make submixes stopped: " + r.error, details: r.details };
+    busy = "Make submix tracks";
+    api.status("Making a MIX copy with Dialogue, Music and SFX submix tracks…");
+    return api.evalSkill({ action: "submix" }).then(function (r) {
+      var out = r.ok ? { ok: true, summary: r.summary + (r.details && r.details.made ? " Route each track's output in the Audio Track Mixer." : "") + " Nothing saved.", details: r.details } : { ok: false, error: "Make submix tracks stopped: " + r.error, details: r.details };
       api.status(out.ok ? out.summary : out.error);
       busy = null;
       return out;
-    }, function (e) { busy = null; return { ok: false, error: "Make submixes stopped: " + (e && e.message ? e.message : String(e)) }; });
+    }, function (e) { busy = null; return { ok: false, error: "Make submix tracks stopped: " + (e && e.message ? e.message : String(e)) }; });
   }
   var actions = { submixes: submixes };
   TARGETS.forEach(function (t) { actions[t.id] = function (params) { return master(t, params || {}); }; });
