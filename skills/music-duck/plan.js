@@ -283,7 +283,13 @@ function regionsFrom(scan, rl, natRegions, levels) {
   scan.clips.forEach(function (c) {
     var r = byIndex[c.track];
     if (!r || r.muted || c.disabled) return;
-    if (r.role === "dialogue") out.push({ a: c.start, b: c.end, level: levels.full, why: r.label + " " + c.name });
+    // A dialogue line's dip ends where its last word ends when that is known (levels.ends: the
+    // clip's speech heard by detect.py), not at the clip's end with its room-tone tail (Lee,
+    // 16 Dec 2026: "the dip back up ... seems to be rising up from the end of the clip").
+    if (r.role === "dialogue") {
+      var e = levels.ends && levels.ends[c.key], b = typeof e === "number" && e > c.start + 0.2 && e < c.end ? e : c.end;
+      out.push({ a: c.start, b: b, level: levels.full, why: r.label + " " + c.name + (b < c.end ? " (to its last word)" : "") });
+    }
     else if (r.role === "nat") (natRegions[c.key] || []).forEach(function (g) { out.push({ a: g[0], b: g[1], level: levels.full, why: r.label + " NAT speech " + c.name }); });
   });
   return out;
