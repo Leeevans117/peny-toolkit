@@ -212,8 +212,80 @@ def analyse(job):
                                         "voiceShare": VOICE_SHARE, "vadMin": VAD_MIN, "mergeGap": MERGE_GAP, "minRegion": MIN_REGION}}
 
 
+# Where a dialogue line's last word ends (Lee, 16 Dec 2026: the music rose from the clip's end,
+# after its room-tone tail; on his Ep 4 he starts the rise where the speech stops). Measured on
+# his four hand-fixed lines (00140_Wireless_PRO, 1:24-1:59): his rise starts 0.15 s after, 0.19 s
+# after, 0.25 s before and 0.12 s after the last 100 ms frame 10 dB over the clip's floor. The
+# NAT detector above heard no speech at all in two of those lines (it is tuned to skip quiet
+# NAT), so dialogue ends use this simpler, lav-level rule. Errs late: a breath or a soft tail
+# counts as speech, so the music never rises over the last word.
+END_UP = 10.0      # dB over the clip's own floor
+END_RUN = 2        # frames (0.2 s) of such sound needed to count
+END_HOLD = 6.0     # dB over the floor that keeps a soft tail straight after them
+
+
+def ends(job):
+    """{"ends": {id: sequence seconds of the last word's end, or None}, "missing": [...]}. Each
+    clip decoded on its own (its pieces, gain and Volume), 16 kHz mono, 100 ms RMS frames; the
+    floor is the clip's 10th percentile, at most 12 dB under its median (a line that is all
+    speech has no quiet frames of its own)."""
+    ff = job.get("ffmpeg", "ffmpeg")
+    out, missing = {}, []
+    for c in job["clips"]:
+        a0, b0 = float(c["start"]), float(c["end"])
+        x = np.zeros(max(1, int((b0 - a0) * SR)), np.float32); ok = False
+        vol = c.get("volume") or [[a0, 0.0]]
+        kt = np.array([float(v[0]) for v in vol]); kd = np.array([-120.0 if v[1] is None else float(v[1]) for v in vol])
+        for p in c.get("pieces") or []:
+            a, b, sp = float(p["start"]), float(p["end"]), float(p.get("speed") or 1)
+            if b - a < 0.02:
+                continue
+            if not p.get("media") or not os.path.exists(p["media"]):
+                missing.append({"id": c["id"], "media": p.get("media"), "why": "file not found"}); continue
+            af = "aresample=%d" % SR
+            if abs(sp - 1) > 1e-6:
+                af = "atempo=%.6f,%s" % (min(100, max(0.5, sp)), af)
+            r = subprocess.run([ff, "-v", "error", "-ss", "%.4f" % max(0.0, float(p["in"])), "-t", "%.4f" % ((b - a) * sp), "-i", p["media"],
+                                "-vn", "-ac", "1", "-af", af, "-f", "f32le", "-"], capture_output=True)
+            y = np.frombuffer(r.stdout, np.float32)
+            if r.returncode or not len(y):
+                missing.append({"id": c["id"], "media": p["media"], "why": "ffmpeg: " + r.stderr.decode(errors="replace")[-160:]}); continue
+            t = a + np.arange(len(y)) / SR
+            lv = float(c.get("gainDb") or 0) + (np.interp(t, kt, kd) if len(kt) > 1 else kd[0])
+            y = y * (10 ** (lv / 20)).astype(np.float32)
+            i0 = int(round((a - a0) * SR)); n = max(0, min(len(y), len(x) - i0))
+            x[i0:i0 + n] += y[:n]; ok = ok or n > 0
+        if not ok:
+            out[c["id"]] = None; continue
+        h = int(SR * HOP); k = len(x) // h
+        if k < END_RUN + 1:
+            out[c["id"]] = None; continue
+        e = 10 * np.log10(np.maximum((x[:k * h].reshape(k, h).astype(np.float64) ** 2).mean(1), 1e-12))
+        live = e[e > -100]
+        if not len(live):
+            out[c["id"]] = None; continue
+        p10 = float(np.percentile(live, 10))
+        floor = min(p10, float(np.median(live)) - 12.0)
+        # Also 6 dB over the clip's own quiet frames: steady room tone (no speech at all) has
+        # its median close to its 10th percentile, and must not count as words.
+        on = (e > floor + END_UP) & (e > p10 + 6.0)
+        last = None; run = 0
+        for i in range(k):
+            run = run + 1 if on[i] else 0
+            if run >= END_RUN: last = i
+        # A soft tail straight after the last strong frames (a trailing word, a breath out) still
+        # counts while it stays END_HOLD over the floor: rising a moment late is safer than
+        # rising over a quiet last word.
+        while last is not None and last + 1 < k and e[last + 1] > floor + END_HOLD:
+            last += 1
+        out[c["id"]] = None if last is None else round(a0 + (last + 1) * HOP, 2)
+    return {"ends": out, "missing": missing}
+
+
 def main():
     job = json.loads(sys.stdin.read())
+    if job.get("mode") == "ends":
+        print(json.dumps(ends(job))); return
     for k in ("FLOOR_UP", "ABS_MIN", "VOICE_SHARE", "VAD_MIN"):
         if k in job.get("tune", {}):
             globals()[k] = float(job["tune"][k])

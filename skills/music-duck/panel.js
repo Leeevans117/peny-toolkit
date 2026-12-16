@@ -190,6 +190,27 @@ module.exports = function (api) {
         return d;
       });
     }
+    // Where each dialogue line's last word ends (Lee, 16 Dec 2026: the music rose from the clip's
+    // end, after its room-tone tail; he starts the rise where the speech stops). detect.py hears
+    // the speech the same way as on NAT; a clip it can't read, or with no speech found, keeps its
+    // whole length. -> {clip key: seconds}
+    function lineEnds() {
+      var byIndex = {};
+      rl.forEach(function (x) { byIndex[x.index] = x; });
+      var near = range ? { a: range.a - 5, b: range.b + 5 } : null;
+      var lines = scan.clips.filter(function (c) { var x = byIndex[c.track]; return x && x.role === "dialogue" && !x.muted && !c.disabled && !c.partial && c.pieces && c.pieces.length && P.overlaps(c, near); });
+      if (!lines.length) return Promise.resolve({});
+      say("Duck music: finding where " + lines.length + " dialogue line(s) end…");
+      return detect(python, { mode: "ends", ffmpeg: ffmpeg, work: dir, clips: lines.map(function (c) {
+        return { id: c.key, start: c.start, end: c.end, gainDb: typeof c.gainDb === "number" ? c.gainDb : 0, volume: c.volume, pieces: c.pieces };
+      }) }).then(function (r) {
+        var ends = {}, miss = {};
+        (r.missing || []).forEach(function (m) { miss[m.id] = true; });
+        Object.keys(r.ends || {}).forEach(function (id) { if (!miss[id] && typeof r.ends[id] === "number") ends[id] = r.ends[id]; });
+        report.lineEnds = { lines: lines.length, ended: Object.keys(ends).length, missing: Object.keys(miss).length };
+        return ends;
+      }).catch(function (e) { report.lineEnds = { error: String(e && (e.stop || e.message) || e) }; return {}; });
+    }
     // One render of the NAT tracks over sp: Media Encoder, then Premiere. -> "media encoder" | "premiere"
     function renderNat(sp, wav, tracks, preset) {
       var seqId = scan.sequenceId, base = { tracks: tracks, path: wav, range: { a: sp.a, b: sp.b }, preset: preset, sequenceId: seqId };
@@ -253,7 +274,7 @@ module.exports = function (api) {
       fs.mkdirSync(dir, { recursive: true });
       report.tracks = rl;
       if (natRoles.length > 1) report.note = "More than one dialogue track has NAT in its name: " + natRoles.map(function (x) { return x.label; }).join(", ") + "; all are read for speech.";
-      return jsx({ action: "scan", detail: natRoles.filter(function (x) { return !x.muted; }).map(function (x) { return x.index; }),
+      return jsx({ action: "scan", detail: rl.filter(function (x) { return (x.role === "nat" || x.role === "dialogue") && !x.muted; }).map(function (x) { return x.index; }),
         volumes: range ? rl.filter(function (x) { return x.role === "music"; }).map(function (x) { return x.index; }) : [] });
     }).then(function (r) {
       scan = r.details;
@@ -285,7 +306,10 @@ module.exports = function (api) {
       // A NAT clip whose sound could not be read at all (no file, no render): the music dips
       // under the whole clip, so it can never play full over speech; listed in the report.
       (det.unreadable || []).forEach(function (u) { natRegions[u.id] = [[u.start, u.end]]; });
-      regions = P.regionsFrom(scan, rl, natRegions, { full: full });
+      return lineEnds().then(function (ends) {
+        regions = P.regionsFrom(scan, rl, natRegions, { full: full, ends: ends });
+      });
+    }).then(function () {
       step("gain");
       say("Duck music: music clip gain to " + GAIN_TARGET + " dB…");
       // A clip crossing In or Out keeps its clip gain (gain is the whole clip); Volume carries it.

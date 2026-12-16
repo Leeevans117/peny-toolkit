@@ -538,3 +538,56 @@ test("Premiere render that can't put the mutes back stops the run (nothing more 
   assert.match(r.error, /mutes were not restored/);
   assert.ok(!h.P.mutations.some(function (m) { return /^addKey|^setValue|^staticClipGain|^timeVarying|^removeKey/.test(m); }), "no music changed: " + h.P.mutations.join(", "));
 });
+
+// Lee, 16 Dec 2026: "The Dip back up outside of dialogue seems to be rising up from the end of
+// the clip again". His hand-fixed rises (Ep 4 Build V3, before 0:01:59) start where the speech
+// stops, not at the clip end after its room-tone tail. Dialogue regions now end at the last word.
+test("regions: a dialogue line's dip ends at its last word when known; unknown or odd ends keep the whole clip", function () {
+  var scan = { clips: [{ track: 4, key: "4:a", start: 84, end: 89.32, name: "a" }, { track: 4, key: "4:b", start: 93.28, end: 95.24, name: "b" },
+    { track: 4, key: "4:c", start: 100, end: 102, name: "c" }, { track: 4, key: "4:d", start: 110, end: 112, name: "d" }] };
+  var rl = P.roles([{ index: 4, name: "Tony" }]);
+  var r = P.regionsFrom(scan, rl, {}, { full: -16, ends: { "4:a": 89.0, "4:b": 94.88, "4:c": 100.1, "4:d": 112.5 } });
+  assert.deepEqual(r.map(function (x) { return [x.a, x.b]; }), [[84, 89.0], [93.28, 94.88], [100, 102], [110, 112]]);
+  assert.match(r[0].why, /to its last word/);
+  assert.deepEqual(P.regionsFrom(scan, rl, {}, { full: -16 }).map(function (x) { return x.b; }), [89.32, 95.24, 102, 112]);
+});
+
+test("rise starts after the last word (+ the up delay), not after the clip's room-tone tail", function () {
+  var scan = { clips: [{ track: 4, key: "4:a", start: 10, end: 15, name: "a" }] }, rl = P.roles([{ index: 4, name: "Tony" }]);
+  // Lee's settings (16 Dec): up ramp 0.3 s, starting 0.2 s after the speech.
+  var regs = P.regionsFrom(scan, rl, {}, { full: P.FULL, ends: { "4:a": 13.2 } });
+  var r = P.plan({ into: 0, delay: 0.2, upRamp: 0.3, regions: regs, music: [{ key: "m", start: 0, end: 60, gainDb: -6 }] });
+  var k = r.clips[0].keys.map(function (x) { return [x.t, x.db]; });
+  assert.ok(k.some(function (x) { return Math.abs(x[0] - 13.4) < 0.02 && x[1] === -14; }), JSON.stringify(k));
+  assert.ok(k.some(function (x) { return Math.abs(x[0] - 13.7) < 0.02 && x[1] === 0; }), JSON.stringify(k));
+  near(P.valueAt(r.curve, 14.5), -6); // music fully back up before the clip's tail ends at 15
+});
+
+// detect.py "ends" on made-up audio: 3 s of syllable-like noise at about -20 dBFS, then 2 s of
+// room tone at -60 dBFS. The last word ends at 3.0 s; the clip at 5.0 s.
+var PY = ["python3", "/usr/bin/python3", "/usr/local/bin/python3", "/opt/homebrew/bin/python3"].filter(function (p) {
+  try { return cp.spawnSync(p, ["-c", "import numpy"]).status === 0; } catch (e) { return false; }
+})[0];
+var FF_ANY = FFMPEG || (cp.spawnSync("ffmpeg", ["-version"]).status === 0 ? "ffmpeg" : null);
+function fakeLine(file, speech, total, roomOnly) {
+  var py = "import numpy as np,wave,sys\nsr=48000;n=int(" + total + "*sr);r=np.random.default_rng(1)\n" +
+    "x=r.standard_normal(n)*10**(-60/20)\nt=np.arange(n)/sr\n" +
+    (roomOnly ? "" : "s=t<" + speech + ";x[s]+=r.standard_normal(s.sum())*10**(-20/20)*(0.55+0.45*np.sin(2*np.pi*4*t[s]))\n") +
+    "w=wave.open(sys.argv[1],'wb');w.setnchannels(1);w.setsampwidth(2);w.setframerate(sr);w.writeframes((np.clip(x,-1,1)*32767).astype('<i2').tobytes());w.close()\n";
+  var r = cp.spawnSync(PY, ["-c", py, file]); if (r.status) throw new Error(String(r.stderr));
+}
+test("detect.py ends: last word found under a room-tone tail; no speech or no file -> left to the whole clip", { skip: !PY || !FF_ANY ? "python3+numpy or ffmpeg not here" : false }, function () {
+  var dir = fs.mkdtempSync(path.join(os.tmpdir(), "duck-ends-")), a = path.join(dir, "line.wav"), b = path.join(dir, "room.wav");
+  fakeLine(a, 3.0, 5.0); fakeLine(b, 0, 5.0, true);
+  var job = { mode: "ends", ffmpeg: FF_ANY, clips: [
+    { id: "line", start: 20, end: 25, gainDb: 0, pieces: [{ media: a, "in": 0, start: 20, end: 25, speed: 1 }] },
+    { id: "offset", start: 40, end: 43, gainDb: -6, volume: [[40, 0], [43, 0]], pieces: [{ media: a, "in": 1, start: 40, end: 43, speed: 1 }] },
+    { id: "room", start: 30, end: 35, gainDb: 0, pieces: [{ media: b, "in": 0, start: 30, end: 35, speed: 1 }] },
+    { id: "gone", start: 50, end: 52, pieces: [{ media: path.join(dir, "nope.wav"), "in": 0, start: 50, end: 52, speed: 1 }] }] };
+  var r = cp.spawnSync(PY, ["-B", path.join(SKILL, "detect.py")], { input: JSON.stringify(job) });
+  assert.equal(r.status, 0, String(r.stderr));
+  var o = JSON.parse(String(r.stdout));
+  near(o.ends.line, 23.0, 0.15, "line"); near(o.ends.offset, 42.0, 0.15, "in point 1 s");
+  assert.equal(o.ends.room, null);
+  assert.ok(o.missing.some(function (m) { return m.id === "gone"; }));
+});
