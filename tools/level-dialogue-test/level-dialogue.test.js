@@ -34,6 +34,7 @@ function hiss(sec, db) {
   for (var i = 0; i < n; i++) { s = (s * 1103515245 + 12345) % 2147483648; x[i] = (s / 2147483648 - 0.5) * 2 * a; }
   return x;
 }
+function near(a, b, tol, msg) { assert.ok(Math.abs(a - b) <= (tol || 0.02), (msg || "") + " " + a + " vs " + b); }
 function db(v) { return Math.round((20 * Math.log10(v) + 15) * 100) / 100; }
 function layout() {
   var tracks = [];
@@ -753,4 +754,43 @@ test("default: Volume first up to +15 dB, Input Boost only past it, limiter only
     rep.levelled.forEach(function (c) { if (c.limit) assert.ok(c.limitBy <= 1.55, "planned limiting " + c.limitBy + " dB at " + c.a); });
     assert.deepEqual(rep.clipping, [], JSON.stringify(rep.clipping));
   } finally { process.env.HOME = REAL_HOME; }
+});
+
+// Lee, 16 Dec 2026: a line at 6:11 played about 3 dB hot (Volume +4.6, no limiter) where the run
+// had set +1.3 and a limiter. Every clip a run changed is now read back at its end; what no longer
+// matches gets a red "not as set" marker and is named in the summary.
+test("not as set: Volume moved, limiter gone, bypassed or changed, clip gone; nothing when all matches", function () {
+  delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+  var N = require(path.join(SKILL, "panel.js"))({ evalSkill: function () {}, skillDir: SKILL, status: function () {}, log: function () {} }).notAsSet;
+  var set = { found: true, vol: 1.26, keyed: false, hls: [{ max: -1, boost: 0, bypass: false }] };
+  assert.deepEqual(N(set, JSON.parse(JSON.stringify(set))), []);
+  assert.deepEqual(N(set, { found: true, vol: 1.3, keyed: false, hls: [{ max: -1, boost: 0.05, bypass: false }] }), [], "rounding is not a change");
+  assert.match(N(set, { found: true, vol: 4.6, keyed: false, hls: [] }).join("|"), /Volume now 4\.6 dB, set to 1\.3 dB\|1 Hard Limiter\(s\) missing/);
+  assert.match(N(set, { found: true, vol: 1.26, keyed: false, hls: [{ max: -1, boost: 0, bypass: true }] }).join(), /bypassed/);
+  assert.match(N(set, { found: true, vol: 1.26, keyed: false, hls: [{ max: -1, boost: 6, bypass: false }] }).join(), /Input Boost now 6 dB, set to 0 dB/);
+  assert.match(N(set, { found: true, vol: 1.26, keyed: true, hls: set.hls }).join(), /Volume now keyed/);
+  assert.deepEqual(N(set, { found: false }), ["the clip is gone from its track"]);
+});
+
+test("jsx state reads Volume and Hard Limiters as set; a hand change shows; \"not as set\" markers are red", async function () {
+  var src = hiss(3, -30);
+  var h = F.load({ name: "Ep 1 TOOLKIT COPY", layout: [{ name: "A1", clips: [] }, { name: "IV", clips: [{ name: "iv.wav", start: 2, source: src }] }] });
+  var it = h.P.project.activeSequence.audioTracks[1].clips[0], id = String(it.nodeId);
+  var a = await h.evalSkill({ action: "apply", clips: [{ track: 1, id: id, delta: 1.3, hl: { index: -1, max: -1, boost: 0 } }] });
+  assert.equal(a.ok, true, a.error);
+  var s1 = (await h.evalSkill({ action: "state", clips: [{ track: 1, id: id }, { track: 1, id: "gone" }] })).details.states;
+  near(s1[0].vol, 1.3, 0.01); assert.equal(s1[0].keyed, false); assert.equal(s1[0].hls.length, 1);
+  near(s1[0].hls[0].max, -1, 0.01); near(s1[0].hls[0].boost, 0, 0.01); assert.equal(s1[1].found, false);
+  // Lee (or anything else) changes the clip after: Volume +4.6, limiter bypassed.
+  it._level._value = Math.pow(10, (4.6 - 15) / 20);
+  for (var i = 0; i < it.components.numItems; i++) if (it.components[i].displayName === "Hard Limiter") it.components[i].properties[0]._value = true;
+  var s2 = (await h.evalSkill({ action: "state", clips: [{ track: 1, id: id }] })).details.states[0];
+  delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+  var N = require(path.join(SKILL, "panel.js"))({ evalSkill: function () {}, skillDir: SKILL, status: function () {}, log: function () {} }).notAsSet;
+  assert.match(N(s1[0], s2).join("|"), /Volume now 4\.6 dB, set to 1\.3 dB\|Hard Limiter 1 bypassed/);
+  var m = await h.evalSkill({ action: "markers", remove: ["not as set"], add: [{ t: 2, kind: "not as set", note: "x" }, { t: 3, kind: "check", note: "y" }] });
+  assert.equal(m.ok, true, m.error);
+  var seqM = h.P.project.activeSequence.markers, got = [], mk = seqM.getFirstMarker();
+  while (mk) { got.push([mk.name, mk.color]); mk = seqM.getNextMarker(mk); }
+  assert.deepEqual(got.filter(function (x) { return /not as set|check/.test(x[0]); }), [["Level Dialogue: not as set", 1], ["Level Dialogue: check", 4]]);
 });

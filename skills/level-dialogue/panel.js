@@ -153,6 +153,24 @@ function limit(c, range) {
   return c;
 }
 
+// Lee, 16 Dec 2026 (a line at 6:11 played 3 dB hot with Volume +4.6 and no limiter, not what the
+// run set): every clip a run changed is read back at its end. -> what no longer matches, [] if all
+// does. set / now: the jsx "state" records {found, vol, keyed, hls: [{max, boost, bypass}]}.
+function notAsSet(set, now) {
+  if (!now || !now.found) return ["the clip is gone from its track"];
+  var out = [];
+  if (Math.abs(now.vol - set.vol) > 0.1 || !!now.keyed !== !!set.keyed)
+    out.push("Volume now " + (now.keyed ? "keyed, top " : "") + now.vol.toFixed(1) + " dB, set to " + (set.keyed ? "keys, top " : "") + set.vol.toFixed(1) + " dB");
+  var a = set.hls || [], b = now.hls || [];
+  if (b.length < a.length) out.push((a.length - b.length) + " Hard Limiter(s) missing");
+  for (var i = 0; i < a.length && i < b.length; i++) {
+    if (b[i].bypass && !a[i].bypass) out.push("Hard Limiter " + (i + 1) + " bypassed");
+    if (Math.abs((b[i].boost || 0) - (a[i].boost || 0)) > 0.1) out.push("Hard Limiter Input Boost now " + b[i].boost + " dB, set to " + a[i].boost + " dB");
+    if (Math.abs((b[i].max || 0) - (a[i].max || 0)) > 0.1) out.push("Hard Limiter Maximum now " + b[i].max + " dB, set to " + a[i].max + " dB");
+  }
+  return out;
+}
+
 module.exports = function (api) {
   var busy = null, range = null, say = api.status, lock = null, useAme = true, runDir = null, renderLog = [];
   // lock: the TOOLKIT COPY's sequence id once scanned; every later Premiere step names it.
@@ -257,7 +275,25 @@ module.exports = function (api) {
       });
       saveBoosts(b);
       if (!r.ok) throw new Error("[apply] " + r.error + (d && d.bad ? " " + d.bad.slice(0, 5).join("; ") : ""));
-      return d;
+      return jsx({ action: "state", clips: list.map(function (c) { return { track: c.track, id: c.id }; }) }).then(function (st) {
+        st.states.forEach(function (x) { if (x.found) setState[x.track + ":" + x.id] = x; });
+        return d;
+      });
+    });
+  }
+  // What each changed clip read back as after its last change (key track:id).
+  var setState = {};
+  // End of the run: every changed clip read again; what moved since is marked "not as set".
+  function readBack() {
+    var keys = Object.keys(setState);
+    if (!keys.length) return Promise.resolve([]);
+    return jsx({ action: "state", clips: keys.map(function (k) { return { track: setState[k].track, id: setState[k].id }; }) }).then(function (st) {
+      var bad = [];
+      st.states.forEach(function (x) {
+        var k = x.track + ":" + x.id, why = notAsSet(setState[k], x), c = byId[k];
+        if (why.length) bad.push({ track: x.track, id: x.id, a: c ? c.a : 0, gain: c ? c.gain : null, why: why });
+      });
+      return bad;
     });
   }
   function remember(s) {
@@ -352,6 +388,7 @@ module.exports = function (api) {
     return isNaN(n) || n < -12 || n > 0 ? null : n;
   }
   function run(params) {
+    setState = {};
     var tg = targetOf(params.target), pk = peakOf(params.peakMax, limitOn(params));
     if (tg === null) return Promise.resolve({ ok: false, error: "Target loudness \"" + params.target + "\" not understood (-30 to -6 LUFS, e.g. -16). Nothing was changed." });
     if (pk === null) return Promise.resolve({ ok: false, error: "Dialogue peaks up to \"" + params.peakMax + "\" not understood (-12 to 0 dBFS, e.g. -6). Nothing was changed." });
@@ -434,8 +471,15 @@ module.exports = function (api) {
       var add = report.needGain.map(function (c) {
         return { t: c.a, kind: "needs gain", note: note(c, "boosted +" + BOOST_MAX + " dB and still too quiet; raise Audio Gain by about " + Math.ceil(c.short_by + 3) + " dB") };
       }).concat(checks.map(function (c) { return { t: c.a, kind: "check", note: note(c, c.action === "nospeech" ? (ZERO && !c.edge ? "no clear speech found; Volume set to 0 dB, not levelled" : "no clear speech found; left as it was") : "might be speech; not levelled") }; }))
-        .concat((report.pumping || []).map(function (c) { return { t: c.a, kind: "check", note: note(c, "room tone moves " + c.pump + " dB between pauses; listen for pumping") }; }));
-      return jsx({ action: "markers", remove: ["needs gain", "check"], add: add, within: range ? [range.a, range.b] : null });
+        .concat((report.pumping || []).map(function (c) { return { t: c.a, kind: "check", note: note(c, "room tone moves " + c.pump + " dB between pauses; listen for pumping") }; }))
+        // Still off target or over the peak ceiling in the last check render (16 Dec 2026).
+        .concat(report.outside.map(function (c) { return { t: c.a, kind: "check", note: note(c, "speech " + c.loudness.toFixed(1) + " LUFS after levelling, aim " + goalOf(c).toFixed(1) + "; listen") }; }))
+        .concat(report.clipping.map(function (c) { return { t: c.a, kind: "check", note: note(c, "peaks " + c.peak.toFixed(1) + " dBFS, over " + PEAK_MAX + "; listen") }; }));
+      return readBack().then(function (bad) {
+        report.notAsSet = bad;
+        add = add.concat(bad.map(function (c) { return { t: c.a, kind: "not as set", note: note(c, c.why.join("; ")) }; }));
+        return jsx({ action: "markers", remove: ["needs gain", "check", "not as set"], add: add, within: range ? [range.a, range.b] : null });
+      });
     }).then(function () {
       report.checks = checks; report.ignored = ignored;
       var edges = report.levelled.filter(function (c) { return c.edge; }).length;
@@ -449,13 +493,13 @@ module.exports = function (api) {
       }
       return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Hard Limiter Input Boost" + (LIMIT ? ", " + report.limited.length + " with a Hard Limiter at " + PEAK_MAX + " dB for their loudest words" : "") + ")" + takesNote() + ", " + report.needGain.length + " need gain, " + checks.length +
         " to check (" + report.noSpeech.length + " with no clear speech, left as they were), " + ignored + " with no speech ignored, " + report.outside.length +
-        " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed !== false ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ", " + (report.pumping || []).length + " with room tone moving over " + PUMP_DB + " dB between pauses (marked)" + ". Nothing saved.");
+        " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed !== false ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ", " + (report.pumping || []).length + " with room tone moving over " + PUMP_DB + " dB between pauses (marked)" + (report.notAsSet.length ? "; " + report.notAsSet.length + " clip(s) no longer as set when read back at the end (red \"not as set\" markers)" : "; every changed clip read back as set") + ". Nothing saved.");
     });
   }
 
   // Second button: marked clips whose Audio Gain has gone up since they were marked.
   function marked(params) {
-    TARGET = DEFAULT_TARGET; PEAK_MAX = DEFAULT_PEAK; LIMIT = false;
+    TARGET = DEFAULT_TARGET; PEAK_MAX = DEFAULT_PEAK; LIMIT = false; setState = {};
     useAme = params.ame !== false; lock = null; renderLog = [];
     var t = tools(), dir = workDir(), todo = [], waiting = [], markers;
     range = null; say = api.status;
@@ -501,5 +545,5 @@ module.exports = function (api) {
     if (!params || !params.sequenceId) return Promise.resolve({ ok: false, error: "No sequence id." });
     return api.evalSkill({ action: "front", sequenceId: params.sequenceId });
   }
-  return { actions: { run: guard("Level Dialogue", run), marked: guard("Level marked clips", marked), front: frontAction }, busy: function () { return busy; } };
+  return { notAsSet: notAsSet, actions: { run: guard("Level Dialogue", run), marked: guard("Level marked clips", marked), front: frontAction }, busy: function () { return busy; } };
 };
