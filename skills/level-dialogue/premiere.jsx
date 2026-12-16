@@ -289,6 +289,27 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
   // Volume baseline 0 dB (Lee, 14 Dec 2026 23:30: "the channel volume to have a nice baseline of
   // 0DB then alter from there"): each listed clip's Volume keys are cleared and its Level set to
   // 0 dB on the copy before it is measured. clips: [{track, id}] -> {done, bad}
+  // What a clip holds now (Lee, 16 Dec 2026: a run's clips are read back at its end, so one whose
+  // Volume or Hard Limiter is not what was set shows as a red marker). -> {states: [{track, id,
+  // found, vol (dB: the value, or the highest key), keyed, hls: [{max, boost, bypass}]}]}
+  if (params.action === "state") {
+    var st = [];
+    for (var sc = 0; sc < params.clips.length; sc++) {
+      var sp = params.clips[sc], si = byNode(sp.track, sp.id), sl = si ? volume(si) : null, rec = { track: sp.track, id: sp.id, found: !!sl };
+      if (sl) {
+        var sk = sl.isTimeVarying() ? sl.getKeys() : null, sv = -999;
+        rec.keyed = !!(sk && sk.length);
+        if (rec.keyed) { for (var sx = 0; sx < sk.length; sx++) { var kv = sl.getValueAtKey(sk[sx]); if (kv > 0) sv = Math.max(sv, toDb(kv)); } }
+        else if (sl.getValue() > 0) sv = toDb(sl.getValue());
+        rec.vol = Math.round(sv * 100) / 100;
+        var sh = hls(si); rec.hls = [];
+        for (var sy = 0; sy < sh.length; sy++) rec.hls.push(hlInfo(sh[sy]));
+      }
+      st.push(rec);
+    }
+    return T.ok(st.length + " clip(s) read.", { states: st });
+  }
+
   if (params.action === "flatten") {
     var fb = [], fd = 0, zero = Math.pow(10, -15 / 20);
     for (var fc = 0; fc < params.clips.length; fc++) {
@@ -407,7 +428,7 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
     for (z = 0; z < params.add.length; z++) {
       var s = params.add[z], mk = mc.createMarker(s.t);
       mk.name = PREFIX + s.kind; mk.comments = s.note;
-      try { mk.setColorByIndex(s.kind === "needs gain" ? 1 : 4); } catch (e3) {}
+      try { mk.setColorByIndex(s.kind === "needs gain" || s.kind === "not as set" ? 1 : 4); } catch (e3) {}
       if (String(mk.name) !== PREFIX + s.kind) wrong++;
     }
     return wrong ? T.fail(wrong + " marker(s) did not read back.") : T.ok(params.add.length + " marker(s).");
