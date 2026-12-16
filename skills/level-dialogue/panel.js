@@ -324,7 +324,7 @@ module.exports = function (api) {
   // correction left 31 of 98 cuts jumping 3 dB or more). Peaks never move a clip. A clip
   // crossing In or Out is not corrected as a whole (that would move it outside the range).
   // moved: Volume already added by earlier passes, per clip, on top of the plan's delta.
-  var PASSES = 3;
+  var PASSES = 3, STUCK = 0.3, tried = {}, stuck = {}, passLog = [];
   function pass(t, dir, name, tracks, plan, got, n, moved) {
     got.forEach(function (c) { var s = byId[c.track + ":" + c.id]; if (s) c.lim = s.lim; });
     if (n > PASSES) return Promise.resolve(got);
@@ -345,12 +345,28 @@ module.exports = function (api) {
       var t2 = takeFix[c.take];
       return t2 && t2.n ? Math.min(t2.sum / t2.n, t2.cap) : 0;
     }
-    var fix = got.filter(function (c) { return (c.loudness !== null || c.take) && Math.abs(fixOf(c)) > 1 && !c.edge; }).map(function (c) {
+    // Stuck (Lee, 16 Dec 2026: "faster without losing any of the changes"): a clip (or a take)
+    // whose last correction moved its speech by under STUCK of what was asked, usually pressed into
+    // its limiter, is not pushed again; each Media Encoder render costs about 3 minutes, so a pass
+    // left with only stuck clips is not rendered at all. They stay "off" and get check markers.
+    var resp = {};
+    got.forEach(function (c) {
+      var k = c.track + ":" + c.id, h = tried[k];
+      if (!h || c.loudness === null || h.loud === null || Math.abs(h.want) < 0.01) return;
+      var g = c.take ? "t:" + c.take : k, r = resp[g] || (resp[g] = { got: 0, want: 0 });
+      r.got += c.loudness - h.loud; r.want += h.want;
+    });
+    Object.keys(resp).forEach(function (g) { if (resp[g].got / resp[g].want < STUCK) stuck[g] = true; });
+    function isStuck(c) { return !!stuck[c.take ? "t:" + c.take : c.track + ":" + c.id]; }
+    var nStuck = got.filter(function (c) { return isStuck(c) && Math.abs(fixOf(c)) > 1; }).length;
+    var fix = got.filter(function (c) { return (c.loudness !== null || c.take) && Math.abs(fixOf(c)) > 1 && !c.edge && !isStuck(c); }).map(function (c) {
+      tried[c.track + ":" + c.id] = { loud: c.loudness, want: fixOf(c) };
       var s = byId[c.track + ":" + c.id] || c, k = c.track + ":" + c.id;
       var f = correction({ track: c.track, id: c.id, maxv: c.maxv, delta: c.delta + (moved[k] || 0), boost: s.boost, ampIndex: s.ampIndex, ampDb: s.ampDb, hlIndex: s.hlIndex }, fixOf(c));
       moved[k] = (moved[k] || 0) + f.delta;
       return f;
     }).filter(function (f) { return Math.abs(f.delta) > 0.01 || f.hl; });
+    passLog.push({ track: name, pass: n, corrected: fix.length, stuck: nStuck, rendered: fix.length > 0 });
     if (!fix.length) return Promise.resolve(got);
     return apply(fix).then(function () { return check(t, dir, name + "-pass" + n, tracks, plan); }).then(function (g2) { return pass(t, dir, name, tracks, plan, g2, n + 1, moved); });
   }
@@ -388,7 +404,7 @@ module.exports = function (api) {
     return isNaN(n) || n < -12 || n > 0 ? null : n;
   }
   function run(params) {
-    setState = {};
+    setState = {}; tried = {}; stuck = {}; passLog = [];
     var tg = targetOf(params.target), pk = peakOf(params.peakMax, limitOn(params));
     if (tg === null) return Promise.resolve({ ok: false, error: "Target loudness \"" + params.target + "\" not understood (-30 to -6 LUFS, e.g. -16). Nothing was changed." });
     if (pk === null) return Promise.resolve({ ok: false, error: "Dialogue peaks up to \"" + params.peakMax + "\" not understood (-12 to 0 dBFS, e.g. -6). Nothing was changed." });
@@ -476,7 +492,7 @@ module.exports = function (api) {
         .concat(report.outside.map(function (c) { return { t: c.a, kind: "check", note: note(c, "speech " + c.loudness.toFixed(1) + " LUFS after levelling, aim " + goalOf(c).toFixed(1) + "; listen") }; }))
         .concat(report.clipping.map(function (c) { return { t: c.a, kind: "check", note: note(c, "peaks " + c.peak.toFixed(1) + " dBFS, over " + PEAK_MAX + "; listen") }; }));
       return readBack().then(function (bad) {
-        report.notAsSet = bad;
+        report.notAsSet = bad; report.passes = passLog;
         add = add.concat(bad.map(function (c) { return { t: c.a, kind: "not as set", note: note(c, c.why.join("; ")) }; }));
         return jsx({ action: "markers", remove: ["needs gain", "check", "not as set"], add: add, within: range ? [range.a, range.b] : null });
       });
@@ -493,13 +509,13 @@ module.exports = function (api) {
       }
       return finish(dir, report, (range ? "Between In " + tc(range.a) + " and Out " + tc(range.b) + " (nothing outside changed" + (edges ? "; " + edges + " clip(s) crossing an edge changed only inside it" : "") + "): " : "") + report.levelled.length + " clips levelled (" + report.boosted.length + " boosted past +15 dB with Hard Limiter Input Boost" + (LIMIT ? ", " + report.limited.length + " with a Hard Limiter at " + PEAK_MAX + " dB for their loudest words" : "") + ")" + takesNote() + ", " + report.needGain.length + " need gain, " + checks.length +
         " to check (" + report.noSpeech.length + " with no clear speech, left as they were), " + ignored + " with no speech ignored, " + report.outside.length +
-        " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed !== false ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ", " + (report.pumping || []).length + " with room tone moving over " + PUMP_DB + " dB between pauses (marked)" + (report.notAsSet.length ? "; " + report.notAsSet.length + " clip(s) no longer as set when read back at the end (red \"not as set\" markers)" : "; every changed clip read back as set") + ". Nothing saved.");
+        " more than " + OFF + " dB off " + TARGET + " LUFS speech" + (params.onlyListed !== false ? "; only " + String(params.tracks || "A5-A16") + " done, all other tracks ignored" : "") + (report.clipping.length ? ", " + report.clipping.length + " peaking over " + PEAK_MAX + " dB" : "") + ", " + (report.pumping || []).length + " with room tone moving over " + PUMP_DB + " dB between pauses (marked)" + (Object.keys(stuck).length ? "; " + Object.keys(stuck).length + " clip(s) or take(s) that did not move when corrected not pushed again" : "") + (report.notAsSet.length ? "; " + report.notAsSet.length + " clip(s) no longer as set when read back at the end (red \"not as set\" markers)" : "; every changed clip read back as set") + ". Nothing saved.");
     });
   }
 
   // Second button: marked clips whose Audio Gain has gone up since they were marked.
   function marked(params) {
-    TARGET = DEFAULT_TARGET; PEAK_MAX = DEFAULT_PEAK; LIMIT = false; setState = {};
+    TARGET = DEFAULT_TARGET; PEAK_MAX = DEFAULT_PEAK; LIMIT = false; setState = {}; tried = {}; stuck = {}; passLog = [];
     useAme = params.ame !== false; lock = null; renderLog = [];
     var t = tools(), dir = workDir(), todo = [], waiting = [], markers;
     range = null; say = api.status;

@@ -141,6 +141,9 @@ function make(opts) {
             env[h] = Math.min(need, 1 - (1 - env[h]) * rel);
             y *= env[h];
           }
+          // opts.fixed: clip names that play as they are whatever Volume or limiter says (a
+          // clip that does not move when corrected; 16 Dec 2026 stuck-clip test).
+          if (opts.fixed && opts.fixed.indexOf(it.name) >= 0) y = src[k] * g;
           mix[s0 + k] += y;
         }
       }

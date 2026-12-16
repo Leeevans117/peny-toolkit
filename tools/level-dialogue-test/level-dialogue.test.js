@@ -794,3 +794,33 @@ test("jsx state reads Volume and Hard Limiters as set; a hand change shows; \"no
   while (mk) { got.push([mk.name, mk.color]); mk = seqM.getNextMarker(mk); }
   assert.deepEqual(got.filter(function (x) { return /not as set|check/.test(x[0]); }), [["Level Dialogue: not as set", 1], ["Level Dialogue: check", 4]]);
 });
+
+// Lee, 16 Dec 2026: "faster without losing any of the changes". Each Media Encoder render costs
+// about 3 minutes (the project opening), so a clip whose correction did not move it is not pushed
+// again, and a pass left with only such clips is not rendered.
+test("stuck clip: not corrected again once a correction did not move it; no render for a pass with only stuck clips; the others still levelled", { skip: HAVE ? false : "Ep 1 footage or ffmpeg not here", timeout: 400000 }, async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "level dialogue stuck "));
+  process.env.PYTHONUSERBASE = process.env.PYTHONUSERBASE || path.join(REAL_HOME, "Library", "Python", "3.9");
+  process.env.HOME = home;
+  try {
+    var t = [];
+    for (var i = 0; i < 4; i++) t.push({ name: "Audio " + (i + 1), clips: [] });
+    var srcs = [scale(decode(TONY_A), -4), scale(decode(CHRIS_LONG), -6), scale(decode(TONY_B), -2)], at = 1, cl = [];
+    srcs.forEach(function (x, k) { cl.push({ name: "v" + k + ".wav", start: at, source: x }); at += x.length / F.SR + 0.5; });
+    t.push({ name: "IV", clips: cl });
+    var h = F.load({ name: "Ep 1", layout: t, fixed: ["v1.wav"] });
+    delete require.cache[require.resolve(path.join(SKILL, "panel.js"))];
+    var mod = require(path.join(SKILL, "panel.js"))({ evalSkill: h.evalSkill, skillDir: SKILL, status: function () {}, log: function () {} });
+    var r = await mod.actions.run({ tracks: "A5", target: -16, ame: false });
+    assert.equal(r.ok, true, r.error);
+    var rep = JSON.parse(fs.readFileSync(path.join(r.details.workFolder, "report.json"), "utf-8"));
+    console.log("stuck: passes " + JSON.stringify(rep.passes) + " renders " + rep.renders.map(function (x) { return x.name; }).join(",") + " | " + r.summary);
+    // before, after, pass1 (all three corrected or v1 alone), then v1 found stuck: no pass2 render.
+    assert.ok(rep.renders.length <= 3, "renders: " + rep.renders.map(function (x) { return x.name; }).join(","));
+    assert.match(r.summary, /1 clip\(s\) or take\(s\) that did not move when corrected not pushed again/);
+    assert.ok(rep.passes.some(function (p) { return p.stuck >= 1 && !p.rendered; }), JSON.stringify(rep.passes));
+    // The stuck clip is still named as off and marked; the others reach -16 within 1.5 dB.
+    assert.ok(rep.outside.some(function (c) { return c.a < 1 + srcs[0].length / F.SR + 0.6 + srcs[1].length / F.SR && c.a > 1 + srcs[0].length / F.SR; }), JSON.stringify(rep.outside.map(function (c) { return c.a; })));
+    assert.equal(rep.outside.length, 1, JSON.stringify(rep.outside.map(function (c) { return [c.a, c.loudness]; })));
+  } finally { process.env.HOME = REAL_HOME; }
+});
