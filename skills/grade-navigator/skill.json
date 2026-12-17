@@ -1,0 +1,14 @@
+{
+  "id": "grade-navigator",
+  "name": "Grade Navigator",
+  "subtitle": "Your timeline back in Color mode, as a panel under the monitor",
+  "description": "Opens Peny Grade Navigator, its own panel (Window > Extensions > Peny Grade Navigator) to dock under the Program Monitor in Color mode, where Premiere hides the timeline. It draws the open sequence's tracks and cuts with the playhead. Click a clip to move the playhead there and select that clip; click or drag the ruler to move the playhead only; Left/Right step to the previous/next clip. Hide tracks (click a track name) or clip types (Video, Stills, Graphics, Adjust, Nests, Audio) in the navigator only, colour clips by type, camera (read from the files) or label, and open any sequence from the list. Wheel scrolls, Cmd/Alt + wheel zooms, F fits. It never edits the timeline or saves.",
+  "order": 9.8,
+  "icon": "icon.svg",
+  "tint": ["#1c1c1e", "#000000"],
+  "panel": "panel.js",
+  "inputs": [],
+  "actions": [
+    { "id": "open", "label": "Open Grade Navigator", "style": "primary" }
+  ]
+}
