@@ -1,0 +1,57 @@
+// A small fake Premiere for the Grade Navigator tests: one project with sequences, video and
+// audio tracks, clips with project items (labels, media paths, nests, adjustment layers,
+// graphics), the playhead, clip selection and openSequence. Works in Node and in a browser.
+(function (root) {
+  var TPS = 254016000000;
+  function time(sec) { return { seconds: sec, ticks: String(Math.round(sec * TPS)) }; }
+  function list(arr, key) { var o = arr.slice(); o[key] = arr.length; return o; }
+  function make(spec) {
+    var log = [], n = 1, seqs = [];
+    function clip(c) {
+      var it = { name: c.name, nodeId: "n" + (n++), start: time(c.start), end: time(c.end), disabled: !!c.disabled, _sel: false };
+      if (c.kind !== "graphic") {
+        it.projectItem = { name: c.name, _label: c.label === undefined ? 5 : c.label,
+          getColorLabel: function () { return this._label; },
+          isSequence: function () { return c.kind === "nest"; },
+          getMediaPath: function () { return c.kind === "nest" || c.kind === "matte" ? "" : (c.path || "/media/" + c.name); } };
+      }
+      it.isAdjustmentLayer = function () { return c.kind === "adjustment"; };
+      it.isMGT = function () { return false; };
+      it.isSelected = function () { return it._sel; };
+      it.setSelected = function (v) { it._sel = !!v; log.push((v ? "select " : "deselect ") + it.name); };
+      return it;
+    }
+    function track(t, i) { return { name: t.name || "", isMuted: function () { return !!t.muted; }, clips: list((t.clips || []).map(clip), "numItems") }; }
+    spec.sequences.forEach(function (s, i) {
+      var end = 0;
+      s.video.concat(s.audio).forEach(function (t) { (t.clips || []).forEach(function (c) { end = Math.max(end, c.end); }); });
+      var q = { name: s.name, sequenceID: String(1000 + i), timebase: String(TPS / (s.fps || 25)), end: String(Math.round(end * TPS)), _pos: 0,
+        videoTracks: list(s.video.map(track), "numTracks"), audioTracks: list(s.audio.map(track), "numTracks") };
+      q.getPlayerPosition = function () { return time(q._pos); };
+      q.setPlayerPosition = function (ticks) { q._pos = parseFloat(ticks) / TPS; log.push("playhead " + q._pos.toFixed(3)); };
+      q.getSelection = function () {
+        var out = [];
+        [q.videoTracks, q.audioTracks].forEach(function (g) { for (var t = 0; t < g.numTracks; t++) for (var c = 0; c < g[t].clips.numItems; c++) if (g[t].clips[c]._sel) out.push(g[t].clips[c]); });
+        return out;
+      };
+      seqs.push(q);
+    });
+    var project = { sequences: list(seqs, "numSequences"), activeSequence: seqs[0],
+      openSequence: function (id) { for (var i = 0; i < seqs.length; i++) if (seqs[i].sequenceID === String(id)) { project.activeSequence = seqs[i]; log.push("open " + seqs[i].name); } } };
+    return { app: { project: project }, log: log, seqs: seqs, TPS: TPS };
+  }
+  function demo() {
+    return make({ sequences: [
+      { name: "Episode 1 GRADE", fps: 25, video: [
+        { clips: [ { name: "A001_C003.R3D", start: 0, end: 4, path: "/media/red/A001_C003.R3D", label: 7 }, { name: "IMG_0101.MP4", start: 4, end: 9.5, path: "/media/canon/IMG_0101.MP4", label: 1 },
+                   { name: "Still.jpg", start: 9.5, end: 12, path: "/media/still/Still.jpg", label: 10 }, { name: "Nest 1", start: 12, end: 20, kind: "nest", label: 8 } ] },
+        { clips: [ { name: "Adjustment Layer", start: 2, end: 6, kind: "adjustment", label: 3 }, { name: "Title", start: 14, end: 17, kind: "graphic" } ] },
+        { muted: true, clips: [ { name: "B-roll off", start: 6, end: 8, path: "/media/canon/IMG_0102.MP4", disabled: true } ] } ],
+        audio: [ { clips: [ { name: "A001_C003.R3D", start: 0, end: 4, path: "/media/red/A001_C003.R3D" }, { name: "IMG_0101.MP4", start: 4, end: 9.5, path: "/media/canon/IMG_0101.MP4" } ] },
+                 { clips: [ { name: "Music.wav", start: 0, end: 20, path: "/media/music/Music.wav", label: 13 } ] } ] },
+      { name: "Selects", fps: 25, video: [ { clips: [ { name: "S1.MP4", start: 0, end: 3 } ] } ], audio: [] }
+    ] });
+  }
+  var api = { make: make, demo: demo };
+  if (typeof module !== "undefined") module.exports = api; else root.FakePremiere = api;
+}(this));

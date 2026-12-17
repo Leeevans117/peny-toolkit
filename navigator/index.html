@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Peny Grade Navigator</title>
+  <style>
+    :root {
+      --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+      --mono: "SF Mono", Menlo, monospace;
+      --bg: #1e1f22; --card: #26282c; --field: #1a1b1e; --line: #3a3d42; --line-soft: #2e3034; --pane: #18191b;
+      --text: #e8eaed; --dim: #a3a8af; --faint: #6f747c; --accent: #3b8cff; --accent-soft: rgba(59, 140, 255, 0.18);
+      --fs: 12px;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: var(--fs)/1.3 var(--font); overflow: hidden; user-select: none; }
+    #app { display: flex; flex-direction: column; height: 100%; }
+    #bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 4px 6px; border-bottom: 1px solid var(--line-soft); }
+    #bar select, #bar button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 6px; height: 22px; padding: 0 7px; outline: none; }
+    #bar select { max-width: 220px; }
+    #bar button:hover, #bar select:hover { border-color: #55595f; }
+    #bar button.on { border-color: var(--accent); background: var(--accent-soft); }
+    #bar button.off { color: var(--faint); text-decoration: line-through; }
+    #bar .grp { display: flex; gap: 2px; align-items: center; }
+    #bar .lbl { color: var(--faint); margin-right: 2px; }
+    #tc { font-family: var(--mono); color: var(--dim); margin-left: auto; white-space: nowrap; }
+    #main { flex: 1; display: flex; min-height: 0; }
+    #heads { flex: none; width: 46px; position: relative; background: var(--pane); border-right: 1px solid var(--line-soft); }
+    .th { position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: center; gap: 3px; font-family: var(--mono); font-size: 10px; color: var(--dim); cursor: pointer; border-bottom: 1px solid var(--line-soft); }
+    .th.hid { color: var(--faint); text-decoration: line-through; }
+    .th.muted::after { content: "●"; color: #c7543b; font-size: 7px; }
+    #view { flex: 1; position: relative; min-width: 0; }
+    #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: pointer; }
+    #foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 6px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; }
+    #legend { display: flex; gap: 8px; overflow: hidden; }
+    #legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; background: var(--c); vertical-align: -1px; }
+    #msg { margin-left: auto; }
+    #tip { position: fixed; pointer-events: none; display: none; background: #000; border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px; font-size: 11px; max-width: 360px; z-index: 9; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="bar">
+      <select id="seq" title="Open another sequence"></select>
+      <div class="grp">
+        <button id="prev" title="Previous clip (Left arrow)">&#9664;</button>
+        <button id="next" title="Next clip (Right arrow)">&#9654;</button>
+      </div>
+      <div class="grp"><span class="lbl">Colour</span>
+        <button data-colour="type">Type</button><button data-colour="camera">Camera</button><button data-colour="label">Label</button>
+      </div>
+      <div class="grp" id="types"><span class="lbl">Show</span></div>
+      <div class="grp">
+        <button id="fit" title="Fit the whole sequence (F)">Fit</button>
+        <button id="refresh" title="Read the sequence again">&#8635;</button>
+      </div>
+      <span id="tc">--:--:--:--</span>
+    </div>
+    <div id="main">
+      <div id="heads"></div>
+      <div id="view"><canvas id="cv"></canvas></div>
+    </div>
+    <div id="foot"><div id="legend"></div><span id="msg"></span></div>
+  </div>
+  <div id="tip"></div>
+  <script>
+  /* Loader: runs navigator/nav.js fresh and reloads it (and nav.jsx) when the Toolkit's
+   * install.sh touches /tmp/peny-toolkit/reload-stamp, like the main panel's loader. */
+  (function () {
+    var req = typeof require !== "undefined" ? require : window.cep_node.require;
+    var fs = req("fs"), path = req("path");
+    var root = decodeURI(window.__adobe_cep__.getSystemPath("extension")).replace(/^file:\/\//, "");
+    var STAMP = "/tmp/peny-toolkit/reload-stamp";
+    function stamp() { try { return String(fs.statSync(STAMP).mtimeMs); } catch (e) { return ""; } }
+    function load() {
+      if (window.PenyNav) { try { window.PenyNav.stop(); } catch (e) {} }
+      var jsx = path.join(root, "navigator", "nav.jsx").replace(/\\/g, "/");
+      window.__adobe_cep__.evalScript("(function(){try{$.evalFile(\"" + jsx + "\");return 'ok';}catch(e){return 'error: '+e;}}())", function () {
+        var code = fs.readFileSync(path.join(root, "navigator", "nav.js"), "utf-8");
+        try { new Function("require", "ROOT", code)(req, root); window.PenyNav.start(); }
+        catch (e) { document.getElementById("msg").textContent = "Navigator failed to load: " + e.message; }
+      });
+    }
+    var last = stamp();
+    setInterval(function () { var s = stamp(); if (s !== last) { last = s; load(); } }, 1500);
+    load();
+  }());
+  </script>
+</body>
+</html>

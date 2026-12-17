@@ -4,6 +4,7 @@
 <ExtensionManifest Version="7.0" ExtensionBundleId="com.peny.toolkit" ExtensionBundleVersion="0.1.0" ExtensionBundleName="Peny Toolkit">
   <ExtensionList>
     <Extension Id="com.peny.toolkit.panel" Version="0.1.0"/>
+    <Extension Id="com.peny.toolkit.navigator" Version="0.1.0"/>
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>
@@ -41,6 +42,37 @@
             <MinSize>
               <Height>560</Height>
               <Width>360</Width>
+            </MinSize>
+          </Geometry>
+          <Icons/>
+        </UI>
+      </DispatchInfo>
+    </Extension>
+    <!-- Grade Navigator (17 Dec 2026): a small timeline to dock under the Program Monitor in Color mode. -->
+    <Extension Id="com.peny.toolkit.navigator">
+      <DispatchInfo>
+        <Resources>
+          <MainPath>./navigator/index.html</MainPath>
+          <ScriptPath>./navigator/nav.jsx</ScriptPath>
+          <CEFCommandLine>
+            <Parameter>--allow-file-access-from-files</Parameter>
+            <Parameter>--enable-nodejs</Parameter>
+          </CEFCommandLine>
+        </Resources>
+        <Lifecycle>
+          <AutoVisible>true</AutoVisible>
+        </Lifecycle>
+        <UI>
+          <Type>Panel</Type>
+          <Menu>Peny Grade Navigator</Menu>
+          <Geometry>
+            <Size>
+              <Height>200</Height>
+              <Width>900</Width>
+            </Size>
+            <MinSize>
+              <Height>90</Height>
+              <Width>320</Width>
             </MinSize>
           </Geometry>
           <Icons/>
