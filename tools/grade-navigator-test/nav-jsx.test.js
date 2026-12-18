@@ -149,4 +149,16 @@ check("grade probe: reads every effect and property of the selected video clips,
   assert.strictEqual(x.g.log.length, before, "no writes");
   assert.strictEqual(x.C("gradeProbe", { all: true }).clips.length, 7);
 });
+check("off video tracks are never selected, not even as a linked clip (Color mode comparison)", function () {
+  var x = fresh(), q = x.g.seqs[0];
+  // link the V3 B-roll to the V1 R3D, like a synced/linked angle
+  q.videoTracks[2].clips[0]._link = "L1";
+  x.C("select", { id: "1000", items: [{ kind: "V", track: 0, s: 0 }], linked: true, skip: ["V3"] });
+  assert.deepStrictEqual(q.getSelection().map(function (c) { return c.name; }).sort(), ["A001_C003.R3D", "A001_C003.R3D"]);
+  x.C("select", { id: "1000", items: [{ kind: "V", track: 0, s: 0 }], linked: true });
+  assert(q.getSelection().some(function (c) { return c.name === "B-roll off"; }), "without skip the linked V3 clip comes too");
+  x.C("select", { id: "1000", all: true, skip: ["V2", "V3"] });
+  var names = q.getSelection().map(function (c) { return c.name; });
+  assert(names.indexOf("Adjustment Layer") < 0 && names.indexOf("B-roll off") < 0 && names.indexOf("Music.wav") >= 0, names.join());
+});
 console.log(pass + " passed (all)");

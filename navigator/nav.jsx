@@ -239,6 +239,17 @@ $.global.PenyToolkit.nav = (function () {
       }
       list = list.concat(more);
     }
+    // Clips on video tracks that are off (track output off, or hidden in the navigator) are never
+    // selected, even when linked: in Color mode every selected clip joins the Clip Grid selection
+    // and the first extra one becomes the Comparison View reference (left half of the monitor).
+    if (a.skip && a.skip.length) {
+      var skipT = {}, where = {};
+      for (i = 0; i < a.skip.length; i++) skipT[a.skip[i]] = 1;
+      eachClip(seq, function (it, k, t) { where[String(it.nodeId)] = k + (t + 1); });
+      var keep = [];
+      for (i = 0; i < list.length; i++) if (!skipT[where[String(list[i].nodeId)]]) keep.push(list[i]);
+      list = keep;
+    }
     if (mode === "replace") deselectAll(seq);
     // Toggle follows the clicked clip, so its linked partners go on or off with it.
     var first = true;

@@ -362,8 +362,16 @@ function goTo(t, hit, unlinked) {
     draw();
   });
 }
+// Video tracks that are off: output off in Premiere (eye) or hidden in the navigator. Their
+// clips are never selected (Color mode would use them as the Comparison View reference).
+function offVideoTracks() {
+  if (!live()) return [];
+  var hid = hiddenTracks();
+  return state.snap.video.filter(function (tr) { return tr.muted || hid[trackKey(tr)]; }).map(trackKey);
+}
 function select(args) {
   args.id = state.snap.id;
+  if (!args.none) args.skip = offVideoTracks();
   return act("select", args).then(function (r) {
     if (failed(r)) return;
     setSel(r.sel); draw();

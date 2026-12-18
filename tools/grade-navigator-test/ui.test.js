@@ -100,10 +100,11 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 5 }); await page.mouse.up();
     assert.strictEqual(await sel(), "A001_C003.R3D,A001_C003.R3D,Adjustment Layer,IMG_0101.MP4,IMG_0101.MP4");
   });
-  await check("Select all / Deselect, Cmd+A / Cmd+Shift+A", async function () {
-    await page.click("#selall"); await page.waitForTimeout(200); assert.strictEqual(selected().length, 10);
+  await check("Select all / Deselect, Cmd+A / Cmd+Shift+A; clips on a track with output off (V3) are left out", async function () {
+    await page.click("#selall"); await page.waitForTimeout(200); assert.strictEqual(selected().length, 9);
+    assert.strictEqual(selected().indexOf("B-roll off"), -1, "V3 output is off");
     await page.click("#selnone"); assert.strictEqual(await sel(), "");
-    await press("Meta+a"); assert.strictEqual((await sel()).split(",").length, 10);
+    await press("Meta+a"); assert.strictEqual((await sel()).split(",").length, 9);
     await press("Meta+Shift+a"); assert.strictEqual(await sel(), "");
   });
   await check("D selects the clips at the playhead; Cmd+Down / Cmd+Up select the next / previous clip", async function () {
