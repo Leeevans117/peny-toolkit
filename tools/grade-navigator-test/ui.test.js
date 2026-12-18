@@ -105,7 +105,7 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     await page.keyboard.press("Home"); await page.waitForTimeout(150); near(seq()._pos, 0);
     await page.click("#next"); await page.waitForTimeout(150); near(seq()._pos, 2);
   });
-  await check("= / - zoom around the playhead, \\ fits, zoom buttons", async function () {
+  await check("plus / minus keys (any form) zoom around the playhead, \\ fits, zoom buttons", async function () {
     seq()._pos = 9; await page.waitForTimeout(400);
     var v0 = (await S()).view, x0 = (9 - v0.start) * v0.pps;
     await page.keyboard.press("="); await page.keyboard.press("=");
@@ -114,6 +114,14 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     await page.keyboard.press("-"); assert((await S()).view.pps < v1.pps);
     await page.keyboard.press("\\"); near((await S()).view.pps, v0.pps, 1e-6);
     await page.click("#zin"); assert((await S()).view.pps > v0.pps);
+    await page.keyboard.press("\\");
+    var keys = [["Shift+Equal", 1], ["NumpadAdd", 1], ["Shift+Minus", -1], ["NumpadSubtract", -1], ["Minus", -1], ["Equal", 1]];
+    for (var i = 0; i < keys.length; i++) {
+      var b0 = (await S()).view.pps, h0 = (await S()).layout[0].h;
+      await page.keyboard.press(keys[i][0]); var b1 = (await S()).view.pps;
+      assert(keys[i][1] > 0 ? b1 > b0 : b1 < b0, keys[i][0] + " zooms " + (keys[i][1] > 0 ? "in" : "out"));
+      assert.strictEqual((await S()).layout[0].h, h0, keys[i][0] + " leaves track heights alone");
+    }
     await page.click("#zfit"); near((await S()).view.pps, v0.pps, 1e-6);
   });
   await check("zoom bar: drag a round end to zoom, drag the bar to scroll", async function () {
@@ -133,7 +141,7 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     await page.mouse.wheel(0, 100); await page.waitForTimeout(100); assert((await S()).view.start > v1.start);
     await page.keyboard.press("\\");
   });
-  await check("track height: drag the edge, Alt+scroll on the header, Shift+= for all; tracks then scroll up/down", async function () {
+  await check("track height: drag the edge, Alt+scroll on the header, Alt + plus for all; tracks then scroll up/down", async function () {
     var h0 = (await S()).layout.filter(function (r) { return r.k === "V1"; })[0].h;
     var g = await page.locator('.th[data-k="V1"] .grip').boundingBox();
     await page.mouse.move(g.x + 20, g.y + 3); await page.mouse.down(); await page.mouse.move(g.x + 20, g.y + 43, { steps: 4 }); await page.mouse.up();
@@ -141,7 +149,7 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     var hd = await page.locator('.th[data-k="V2"]').boundingBox();
     await page.mouse.move(hd.x + 60, hd.y + 5); await page.keyboard.down("Alt"); await page.mouse.wheel(0, -100); await page.keyboard.up("Alt");
     assert((await S()).layout.filter(function (r) { return r.k === "V2"; })[0].h > h0);
-    await page.keyboard.press("Shift+="); await page.keyboard.press("Shift+="); await page.keyboard.press("Shift+=");
+    await page.keyboard.press("Alt+Equal"); await page.keyboard.press("Alt+Equal"); await page.keyboard.press("Alt+Equal");
     var st = await S(), total = st.layout[st.layout.length - 1].y + st.layout[st.layout.length - 1].h;
     assert(total > 200, "taller than the panel: " + total);
     var box = await page.locator("#cv").boundingBox(); await page.mouse.move(box.x + 300, box.y + 100); await page.mouse.wheel(0, 60);
@@ -149,7 +157,7 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     var p = await clipXY("A2", 10); if (p.y > box.y + 22 && p.y < box.y + box.height) { await page.mouse.click(p.x, p.y); assert.strictEqual(await sel(), "Music.wav"); }
     if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace(/\.png$/, "-tall.png") });
     await page.evaluate(function () { localStorage.removeItem("penyNav"); });
-    await page.keyboard.press("Shift+-"); await page.keyboard.press("Shift+-"); await page.keyboard.press("Shift+-"); await page.keyboard.press("Shift+-");
+    await page.keyboard.press("Alt+Minus"); await page.keyboard.press("Alt+Minus"); await page.keyboard.press("Alt+Minus"); await page.keyboard.press("Alt+Minus");
   });
   await check("eye hides a track in the navigator; V1 box toggles Premiere targeting; Target All / None", async function () {
     await page.click('.th[data-k="V2"] .eye'); await page.waitForTimeout(100);

@@ -10,8 +10,8 @@
  * - Ruler: click or drag to move the playhead. Up/Down previous/next edit, Left/Right one
  *   frame (Shift: five), Home/End.
  * - Zoom: = / - (around the playhead), \ fit, Alt or Cmd + scroll, zoom bar with handles.
- *   Track height: drag a track's bottom edge, Alt+scroll on its header, Shift+= / Shift+-
- *   for all tracks. Scroll moves along (or up/down when the tracks do not fit).
+ *   + / - (with or without Shift, keypad too) zoom as well. Track height: drag a track's
+ *   bottom edge, Alt+scroll on its header, Alt + plus / minus for all tracks. Scroll moves along (or up/down when the tracks do not fit).
  * - Track header: eye = hide the track in the navigator only; V1/A1 box = Premiere's track
  *   targeting (blue when targeted).
  * - Show buttons hide clip types; colour by label (as Premiere), type or camera; sequence list.
@@ -553,10 +553,10 @@ function wire() {
     else if (k === "ArrowLeft") nudge(e.shiftKey ? -5 : -1);
     else if (k === "Home") movePlayhead(0);
     else if (k === "End") movePlayhead(state.snap ? state.snap.end : 0);
-    else if (e.shiftKey && (k === "+" || k === "=")) allHeights(1);
-    else if (e.shiftKey && (k === "_" || k === "-")) allHeights(-1);
-    else if (k === "=" || k === "+") zoomKey(1.6);
-    else if (k === "-") zoomKey(1 / 1.6);
+    // + / - zoom (Lee, 18 Dec 2026): = and Shift+= (+), - and Shift+- (_), keypad + and -.
+    // With Alt (Option) they change every track's height instead; e.code, as Alt changes e.key on a Mac.
+    else if (plus(e)) { if (e.altKey) allHeights(1); else zoomKey(1.6); }
+    else if (minus(e)) { if (e.altKey) allHeights(-1); else zoomKey(1 / 1.6); }
     else if (k === "\\") { fit(); draw(); }
     else if (k === "v" || k === "V") setTool("select");
     else if (k === "a" || k === "A") setTool(e.shiftKey ? "backward" : "forward");
@@ -566,6 +566,8 @@ function wire() {
   });
   on(window, "resize", function () { if (state.view.pps && state.snap && !state.snap.none && Math.abs(state.view.pps - fitPps()) / fitPps() < 0.05) fit(); draw(); });
 }
+function plus(e) { return e.code === "Equal" || e.code === "NumpadAdd" || e.key === "+" || e.key === "="; }
+function minus(e) { return e.code === "Minus" || e.code === "NumpadSubtract" || e.key === "-" || e.key === "_"; }
 function zoomDrag(e) {
   var d = state.drag, W = $("ztrack").clientWidth, dt = (e.clientX - d.x0) / W * d.total, a = d.start0, b = d.end0, minDur = cv.clientWidth / maxPps();
   if (d.zoom === "m") { a += dt; b += dt; if (a < 0) { b -= a; a = 0; } }
