@@ -235,7 +235,14 @@ $.global.PenyToolkit.nav = (function () {
       for (i = 0; i < list.length; i++) {
         var li = null;
         try { li = list[i].getLinkedItems(); } catch (eL) {}
-        for (var j = 0; li && j < li.numItems; j++) { var id = String(li[j].nodeId); if (!seen[id]) { seen[id] = 1; more.push(li[j]); } }
+        for (var j = 0; li && j < li.numItems; j++) {
+          var id = String(li[j].nodeId);
+          // Only linked sound comes along: a linked video clip (another camera angle synced and
+          // linked under this one) would join Color mode's Clip Grid selection and show as the
+          // Comparison View reference on half of the monitor.
+          var vid = false; try { vid = String(li[j].mediaType) === "Video"; } catch (eT) {}
+          if (!seen[id] && !vid) { seen[id] = 1; more.push(li[j]); }
+        }
       }
       list = list.concat(more);
     }
