@@ -333,6 +333,51 @@ $.global.PenyToolkit.nav = (function () {
     return { ok: true };
   };
 
+  // Read-only probe: what scripting can see of a clip's grade (every effect with every
+  // property value, plus the source clip's colour settings). For the selected clips, or all
+  // video clips with a.all. Changes nothing. Used to learn how Color mode stores a grade.
+  function val(p) {
+    var v;
+    try { v = p.getValue(); } catch (e) { return "ERR " + e; }
+    var s;
+    try { s = (v instanceof Array) ? "[" + v.join(",") + "]" : String(v); } catch (e2) { s = "?"; }
+    return s.length > 160 ? s.substring(0, 160) + "...(" + s.length + ")" : s;
+  }
+  N.gradeProbe = function (a) {
+    var seq = seqNow();
+    if (!seq) return { ok: false, error: "No sequence open." };
+    var list = [], t, j;
+    if (a && a.all) { for (t = 0; t < seq.videoTracks.numTracks; t++) for (j = 0; j < seq.videoTracks[t].clips.numItems; j++) list.push([t, seq.videoTracks[t].clips[j]]); }
+    else { var sel = seq.getSelection(); for (j = 0; j < sel.length; j++) if (String(sel[j].mediaType) === "Video") list.push([-1, sel[j]]); }
+    var out = [];
+    for (var i = 0; i < list.length && i < 40; i++) {
+      var it = list[i][1], c = { name: String(it.name), s: it.start.seconds, fx: [], src: {} };
+      try {
+        var cs = it.components;
+        for (var k = 0; k < cs.numItems; k++) {
+          var cm = cs[k], f = { name: String(cm.displayName), match: "", props: [] };
+          try { f.match = String(cm.matchName); } catch (eM) {}
+          for (var q = 0; q < cm.properties.numItems; q++) {
+            var p = cm.properties[q], keyed = false;
+            try { keyed = p.isTimeVarying(); } catch (eK) {}
+            f.props.push([q, String(p.displayName), val(p), keyed ? 1 : 0]);
+          }
+          c.fx.push(f);
+        }
+      } catch (eC) { c.err = String(eC); }
+      var pi = it.projectItem, fns = ["getColorSpace", "getOriginalColorSpace", "getEmbeddedLUTID", "getInputLUTID"];
+      for (var n = 0; pi && n < fns.length; n++) {
+        try {
+          var r = pi[fns[n]]();
+          if (r && typeof r === "object") { var o = {}; for (var kk in r) { try { o[kk] = String(r[kk]); } catch (eR) {} } r = o; }
+          c.src[fns[n]] = r;
+        } catch (eF) { c.src[fns[n]] = "n/a"; }
+      }
+      out.push(c);
+    }
+    return { ok: true, clips: out, more: list.length > 40 };
+  };
+
   N.open = function (a) {
     var all = app.project.sequences;
     for (var i = 0; i < all.numSequences; i++) {
