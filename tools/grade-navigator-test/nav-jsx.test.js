@@ -155,10 +155,15 @@ check("off video tracks are never selected, not even as a linked clip (Color mod
   q.videoTracks[2].clips[0]._link = "L1";
   x.C("select", { id: "1000", items: [{ kind: "V", track: 0, s: 0 }], linked: true, skip: ["V3"] });
   assert.deepStrictEqual(q.getSelection().map(function (c) { return c.name; }).sort(), ["A001_C003.R3D", "A001_C003.R3D"]);
-  x.C("select", { id: "1000", items: [{ kind: "V", track: 0, s: 0 }], linked: true });
-  assert(q.getSelection().some(function (c) { return c.name === "B-roll off"; }), "without skip the linked V3 clip comes too");
   x.C("select", { id: "1000", all: true, skip: ["V2", "V3"] });
   var names = q.getSelection().map(function (c) { return c.name; });
   assert(names.indexOf("Adjustment Layer") < 0 && names.indexOf("B-roll off") < 0 && names.indexOf("Music.wav") >= 0, names.join());
+});
+check("linked selection brings linked sound only, never a linked video angle on another track (Lee's V1 MXF + V2 R3D)", function () {
+  var x = fresh(), q = x.g.seqs[0];
+  q.videoTracks[1].clips[0]._link = "L1"; // V2 adjustment stands in for a second angle linked to the V1 R3D
+  x.C("select", { id: "1000", items: [{ kind: "V", track: 0, s: 0 }], linked: true });
+  var sel = q.getSelection();
+  assert.deepStrictEqual(sel.map(function (c) { return c.name + ":" + c.mediaType; }).sort(), ["A001_C003.R3D:Audio", "A001_C003.R3D:Video"]);
 });
 console.log(pass + " passed (all)");
