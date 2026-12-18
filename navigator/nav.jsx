@@ -42,6 +42,46 @@ $.global.PenyToolkit.nav = (function () {
     return STILL.test(p) ? "still" : "video";
   }
 
+  // Effects beyond the fixed ones every clip has (what Premiere's fx badge shows).
+  var FIXED = { "Motion": 1, "Opacity": 1, "Time Remapping": 1, "Volume": 1, "Channel Volume": 1, "Panner": 1 };
+  function effects(it) {
+    var out = [];
+    try { var cs = it.components; for (var i = 0; i < cs.numItems; i++) { var n = String(cs[i].displayName); if (!FIXED[n]) out.push(n); } } catch (e) {}
+    return out;
+  }
+  // Nest clips -> the sequence they hold (by the sequence's project item).
+  function nestMap() {
+    var m = {}, all = app.project.sequences;
+    for (var i = 0; i < all.numSequences; i++) { try { m[String(all[i].projectItem.nodeId)] = String(all[i].sequenceID); } catch (e) {} }
+    return m;
+  }
+  var nests = {}, opts = {};
+  function markers(seq) {
+    var out = [], m = null, n = 0;
+    try { m = seq.markers.getFirstMarker(); } catch (e) {}
+    while (m && n < 5000) {
+      var o = { s: m.start.seconds, e: m.end.seconds, n: String(m.name || ""), c: 0, cm: "" };
+      try { o.c = parseInt(m.getColorByIndex(), 10) || 0; } catch (e1) {}
+      try { o.cm = String(m.comments || ""); } catch (e2) {}
+      out.push(o); n++;
+      m = seq.markers.getNextMarker(m);
+    }
+    return out;
+  }
+  function transitions(tr) {
+    var out = [];
+    try { for (var x = 0; x < tr.transitions.numItems; x++) out.push([tr.transitions[x].start.seconds, tr.transitions[x].end.seconds]); } catch (e) {}
+    return out;
+  }
+  function inOut(seq) {
+    var end = sec(seq.end), a = -1, b = -1;
+    try { a = sec(seq.getInPointAsTime().ticks); } catch (e) { try { a = parseFloat(seq.getInPoint()); } catch (e1) {} }
+    try { b = sec(seq.getOutPointAsTime().ticks); } catch (e2) { try { b = parseFloat(seq.getOutPoint()); } catch (e3) {} }
+    if (isNaN(a) || a < 0.001) a = 0;
+    if (isNaN(b) || b <= 0.001 || b > end - 0.001) b = end;
+    return { a: a, b: b, set: a > 0 || b < end };
+  }
+
   function tracks(seq, kind) {
     var list = kind === "V" ? seq.videoTracks : seq.audioTracks, out = [];
     for (var t = 0; t < list.numTracks; t++) {
@@ -57,15 +97,25 @@ $.global.PenyToolkit.nav = (function () {
           try { path = String(pi.getMediaPath() || ""); } catch (e3) {}
         }
         try { dis = !!it.disabled; } catch (e4) {}
-        clips.push({ s: sec(it.start.ticks), e: sec(it.end.ticks), n: String(it.name), t: clipType(it, kind), l: label, p: path, d: dis, id: String(it.nodeId) });
+        var c0 = { s: sec(it.start.ticks), e: sec(it.end.ticks), n: String(it.name), t: clipType(it, kind), l: label, p: path, d: dis, id: String(it.nodeId) };
+        try { c0.i = it.inPoint.seconds; } catch (e5) {}
+        try { var sp = it.getSpeed(); if (sp && Math.abs(sp - 1) > 0.0001) c0.sp = sp; if (it.isSpeedReversed && it.isSpeedReversed()) c0.rev = true; } catch (e6) {}
+        if (pi) {
+          try { if (pi.isOffline()) c0.off = true; } catch (e7) {}
+          try { if (pi.hasProxy && pi.hasProxy()) c0.px = String(pi.getProxyPath() || ""); } catch (e8) {}
+          try { if (c0.t === "nest" && nests[String(pi.nodeId)]) c0.nest = nests[String(pi.nodeId)]; } catch (e9) {}
+        }
+        if (opts.fx) c0.fx = effects(it);
+        clips.push(c0);
       }
-      out.push({ k: kind, i: t, name: trackName(tr, kind, t), muted: muted, targeted: targeted, clips: clips });
+      out.push({ k: kind, i: t, name: trackName(tr, kind, t), muted: muted, targeted: targeted, clips: clips, tr: transitions(tr) });
     }
     return out;
   }
 
   // Cheap change check, polled with the playhead: clip counts per track and the end.
-  function sig(seq) {
+  function sig(seq) { return baseSig(seq) + ",m" + (function () { try { return seq.markers.numMarkers; } catch (e) { return 0; } }()) + ",io" + inOut(seq).a.toFixed(3) + "-" + inOut(seq).b.toFixed(3); }
+  function baseSig(seq) {
     var parts = [String(seq.end)], t;
     for (t = 0; t < seq.videoTracks.numTracks; t++) parts.push("v" + seq.videoTracks[t].clips.numItems);
     for (t = 0; t < seq.audioTracks.numTracks; t++) parts.push("a" + seq.audioTracks[t].clips.numItems);
@@ -123,13 +173,15 @@ $.global.PenyToolkit.nav = (function () {
   };
 
   // Everything the panel draws.
-  N.snapshot = function () {
+  N.snapshot = function (a) {
+    opts = { fx: !a || a.fx !== false };
+    nests = nestMap();
     var seqs = [], all = app.project.sequences;
     for (var i = 0; i < all.numSequences; i++) seqs.push({ id: String(all[i].sequenceID), name: String(all[i].name) });
     var seq = seqNow();
     if (!seq) return { ok: true, none: true, seqs: seqs };
     return { ok: true, id: String(seq.sequenceID), name: String(seq.name), fps: fps(seq), end: sec(seq.end), pos: seq.getPlayerPosition().seconds,
-      sig: sig(seq), video: tracks(seq, "V"), audio: tracks(seq, "A"), seqs: seqs, sel: selection(seq) };
+      sig: sig(seq), video: tracks(seq, "V"), audio: tracks(seq, "A"), seqs: seqs, sel: selection(seq), markers: markers(seq), io: inOut(seq) };
   };
 
   // Click: playhead to a time; with a clip, also make that clip the only selected one.
@@ -177,10 +229,22 @@ $.global.PenyToolkit.nav = (function () {
     }
     var items = a.items || [];
     for (i = 0; i < items.length; i++) { var it2 = findItem(seq, items[i].kind, parseInt(items[i].track, 10), parseFloat(items[i].s)); if (it2) list.push(it2); }
+    if (a.linked) { // Linked Selection on: the clips linked to each one come too (getLinkedItems includes the clip)
+      var seen = {}, more = [];
+      for (i = 0; i < list.length; i++) seen[String(list[i].nodeId)] = 1;
+      for (i = 0; i < list.length; i++) {
+        var li = null;
+        try { li = list[i].getLinkedItems(); } catch (eL) {}
+        for (var j = 0; li && j < li.numItems; j++) { var id = String(li[j].nodeId); if (!seen[id]) { seen[id] = 1; more.push(li[j]); } }
+      }
+      list = list.concat(more);
+    }
     if (mode === "replace") deselectAll(seq);
+    // Toggle follows the clicked clip, so its linked partners go on or off with it.
+    var first = true;
+    if (mode === "toggle" && list.length) { try { first = !list[0].isSelected(); } catch (e0) {} }
     for (i = 0; i < list.length; i++) {
-      var on = true;
-      if (mode === "toggle") { try { on = !list[i].isSelected(); } catch (e) {} }
+      var on = mode === "toggle" ? first : true;
       list[i].setSelected(on, i === list.length - 1);
     }
     return { ok: true, sel: selection(seq), asked: list.length };
@@ -202,6 +266,71 @@ $.global.PenyToolkit.nav = (function () {
       out.push({ k: groups[g][0], i: t, targeted: now });
     }
     return { ok: true, tracks: out };
+  };
+
+  function needSeq(a) {
+    var seq = seqNow();
+    if (!seq) throw new Error("No sequence open.");
+    if (a.id && String(seq.sequenceID) !== String(a.id)) throw new Error("The sequence changed. Try again.");
+    return seq;
+  }
+  function ticksAt(seq, t) { var f = fps(seq); return String(Math.round(Math.floor(t * f + 0.001) / f * TPS)); }
+
+  // Track output (the eye on video tracks, mute on audio tracks), as in the timeline.
+  N.output = function (a) {
+    var seq = needSeq(a), tr = (a.kind === "V" ? seq.videoTracks : seq.audioTracks)[parseInt(a.track, 10)];
+    tr.setMute(a.off ? 1 : 0);
+    return { ok: true, muted: !!tr.isMuted() };
+  };
+
+  // Markers: add at a time (M), remove the one at a time (Opt+M).
+  N.marker = function (a) {
+    var seq = needSeq(a), t = parseFloat(a.t), f = fps(seq);
+    if (a.remove) {
+      var m = seq.markers.getFirstMarker(), n = 0;
+      while (m) { var nx = seq.markers.getNextMarker(m); if (Math.abs(m.start.seconds - t) < 0.5 / f) { seq.markers.deleteMarker(m); n++; } m = nx; }
+      return { ok: true, removed: n, markers: markers(seq) };
+    }
+    var mk = seq.markers.createMarker(Math.round(t * f) / f);
+    return { ok: !!mk, markers: markers(seq) };
+  };
+
+  // In / Out (I, O, X, Opt+I/O/X): a.in / a.out in seconds, a.clearIn / a.clearOut.
+  N.inout = function (a) {
+    var seq = needSeq(a);
+    if (a.clearIn) seq.setInPoint("0");
+    if (a.clearOut) seq.setOutPoint(String(seq.end));
+    if (a["in"] !== undefined) seq.setInPoint(ticksAt(seq, parseFloat(a["in"])));
+    if (a.out !== undefined) seq.setOutPoint(ticksAt(seq, parseFloat(a.out)));
+    return { ok: true, io: inOut(seq) };
+  };
+
+  // Double-click like the timeline: a nest opens at the matching frame, a clip goes to the Source Monitor.
+  N.openClip = function (a) {
+    var seq = needSeq(a), it = findItem(seq, a.kind, parseInt(a.track, 10), parseFloat(a.s));
+    if (!it) return { ok: false, error: "Clip not found." };
+    var pi = it.projectItem, t = parseFloat(a.t);
+    if (pi && pi.isSequence()) {
+      var m = nestMap(), id = m[String(pi.nodeId)];
+      if (!id) return { ok: false, error: "Nested sequence not found." };
+      var inner = it.inPoint.seconds + (isNaN(t) ? 0 : t - it.start.seconds);
+      app.project.openSequence(id);
+      var now = seqNow();
+      if (now && String(now.sequenceID) === id) now.setPlayerPosition(ticksAt(now, Math.max(0, inner)));
+      return { ok: !!now && String(now.sequenceID) === id, nest: true };
+    }
+    if (!pi) return { ok: false, error: "This clip has no source." };
+    app.sourceMonitor.openProjectItem(pi);
+    return { ok: true, source: true };
+  };
+
+  // Playback (Space, J, K, L) through the QE player: not in Adobe's documented API (used by
+  // other panels, see docs/skills.md); speed 1 = play, 0 = stop, negative = reverse.
+  N.play = function (a) {
+    app.enableQE();
+    var q = qe.project.getActiveSequence();
+    q.player.play(parseFloat(a.speed) || 0);
+    return { ok: true };
   };
 
   N.open = function (a) {

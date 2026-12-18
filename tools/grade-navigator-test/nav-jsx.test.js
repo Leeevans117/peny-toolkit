@@ -99,4 +99,43 @@ check("target: one track, all on, all off", function () {
   r = C("target", { all: true, on: false }); assert.strictEqual(r.tracks.filter(function (t) { return t.targeted; }).length, 0);
   assert.strictEqual(C("snapshot").video[0].targeted, false);
 });
+function fresh() { var g = Fake.demo(), c = { app: g.app, qe: g.qe }; c.$ = { global: c }; vm.createContext(c); vm.runInContext(SRC, c); return { g: g, C: function (n, a) { return JSON.parse(c.PenyToolkit.nav.call(n, a)); } }; }
+check("snapshot extras: in point, speed, offline, proxy, fx, nest target, transitions, markers, in/out", function () {
+  var x = fresh(), s = x.C("snapshot"), v1 = s.video[0].clips;
+  assert.strictEqual(v1[1].i, 10); assert.strictEqual(v1[1].sp, 0.5); assert.deepStrictEqual(v1[0].fx, ["Lumetri Color"]); assert.deepStrictEqual(v1[1].fx, []);
+  assert.strictEqual(v1[0].px, "/media/red/Proxies/A001_C003_Proxy.mov"); assert.strictEqual(s.video[2].clips[0].off, true);
+  assert.strictEqual(v1[3].nest, "1001"); assert.deepStrictEqual(s.video[0].tr, [[3.5, 4.5]]);
+  assert.deepStrictEqual(s.markers, []); assert.deepStrictEqual(s.io, { a: 0, b: 20, set: false });
+  assert.strictEqual(x.C("snapshot", { fx: false }).video[0].clips[0].fx, undefined);
+});
+check("markers: add, signature changes, remove", function () {
+  var x = fresh(), sig0 = x.C("poll").sig;
+  var r = x.C("marker", { id: "1000", t: 5.013 }); assert.strictEqual(r.markers.length, 1); assert(Math.abs(r.markers[0].s - 5) < 1e-9);
+  assert.notStrictEqual(x.C("poll").sig, sig0);
+  r = x.C("marker", { id: "1000", t: 5, remove: true }); assert.strictEqual(r.removed, 1); assert.strictEqual(r.markers.length, 0);
+});
+check("in / out: set, read back, clear", function () {
+  var x = fresh(), r = x.C("inout", { id: "1000", "in": 2.01, out: 9 });
+  assert(Math.abs(r.io.a - 2.0) < 1e-9 || Math.abs(r.io.a - 2.04) < 1e-9, r.io.a); assert.strictEqual(r.io.b, 9); assert.strictEqual(r.io.set, true);
+  r = x.C("inout", { id: "1000", clearIn: true, clearOut: true }); assert.deepStrictEqual(r.io, { a: 0, b: 20, set: false });
+});
+check("linked selection selects the linked audio too", function () {
+  var x = fresh(), q = x.g.seqs[0];
+  x.C("select", { id: "1000", items: [{ kind: "V", track: 0, s: 0 }], linked: true });
+  assert.deepStrictEqual(q.getSelection().map(function (c) { return c.name; }).sort(), ["A001_C003.R3D", "A001_C003.R3D"]);
+  x.C("select", { id: "1000", items: [{ kind: "V", track: 0, s: 4 }] });
+  assert.strictEqual(q.getSelection().length, 1);
+});
+check("track output (eye / mute)", function () {
+  var x = fresh(); assert.strictEqual(x.C("output", { id: "1000", kind: "V", track: 2, off: false }).muted, false);
+  assert.strictEqual(x.C("output", { id: "1000", kind: "A", track: 1, off: true }).muted, true);
+});
+check("double-click: nest opens at the matching frame, a clip goes to the Source Monitor", function () {
+  var x = fresh(), r = x.C("openClip", { id: "1000", kind: "V", track: 0, s: 12, t: 13.52 });
+  assert.strictEqual(r.ok, true); assert.strictEqual(x.g.app.project.activeSequence.name, "Selects"); assert(Math.abs(x.g.seqs[1]._pos - 2.52) < 1e-9, x.g.seqs[1]._pos);
+  var y = fresh(); assert.strictEqual(y.C("openClip", { id: "1000", kind: "V", track: 0, s: 4 }).source, true); assert(y.g.log.indexOf("source IMG_0101.MP4") >= 0);
+});
+check("play / stop through the QE player", function () {
+  var x = fresh(); x.C("play", { speed: 1 }); x.C("play", { speed: -2 }); x.C("play", { speed: 0 }); assert.deepStrictEqual(x.g.played, [1, -2, 0]);
+});
 console.log(pass + " passed (all)");

@@ -26,8 +26,23 @@
     #bar .grp { display: flex; gap: 2px; align-items: center; }
     #bar .lbl { color: var(--faint); margin-right: 2px; }
     #msg { color: var(--dim); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
-    #main { flex: 1; display: grid; grid-template-columns: var(--hw) 1fr; grid-template-rows: 22px 1fr; min-height: 0; }
-    #tc { grid-column: 1; grid-row: 1; font: 13px/22px var(--mono); color: var(--blue); padding-left: 6px; background: var(--head); border-right: 1px solid #111; border-bottom: 1px solid #111; white-space: nowrap; overflow: hidden; cursor: default; }
+    #main { flex: 1; display: grid; grid-template-columns: var(--hw) 1fr; grid-template-rows: 40px 1fr; min-height: 0; }
+    #corner { grid-column: 1; grid-row: 1; background: var(--head); border-right: 1px solid #111; border-bottom: 1px solid #111; display: flex; flex-direction: column; }
+    #tc { font: 12px/20px var(--mono); color: var(--blue); padding: 0 4px; letter-spacing: -0.2px; height: 20px; white-space: nowrap; overflow: hidden; cursor: text; border: 0; outline: none; background: transparent; width: 100%; }
+    #tc:focus { background: #111; }
+    #tbtns { display: flex; gap: 1px; padding: 0 3px; height: 19px; align-items: center; }
+    #tbtns span { width: 20px; height: 17px; display: flex; align-items: center; justify-content: center; border-radius: 3px; color: var(--dim); cursor: pointer; }
+    #tbtns span:hover { background: #333; color: var(--text); }
+    #tbtns span.on { color: var(--blue); }
+    #menu { position: fixed; display: none; z-index: 10; min-width: 220px; background: #262626; border: 1px solid #444; border-radius: 6px; padding: 4px 0; box-shadow: 0 6px 20px rgba(0,0,0,0.5); }
+    #menu .mi { padding: 3px 14px 3px 24px; position: relative; white-space: nowrap; cursor: default; }
+    #menu .mi:hover { background: var(--blue); color: #fff; }
+    #menu .mi.dis { color: var(--faint); pointer-events: none; }
+    #menu .mi.chk::before { content: "\2713"; position: absolute; left: 8px; }
+    #menu .mi kbd { float: right; margin-left: 18px; color: var(--faint); font: 10px/16px var(--mono); }
+    #menu .mi:hover kbd { color: #dde; }
+    #menu .sep { height: 1px; background: #3a3a3a; margin: 4px 0; }
+    #vbar { position: absolute; right: 1px; width: 6px; border-radius: 3px; background: rgba(255,255,255,0.18); display: none; }
     #heads { grid-column: 1; grid-row: 2; position: relative; overflow: hidden; background: var(--head); border-right: 1px solid #111; }
     #view { grid-column: 2; grid-row: 1 / span 2; position: relative; min-width: 0; }
     #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: default; }
@@ -83,17 +98,26 @@
       <span id="msg"></span>
     </div>
     <div id="main">
-      <div id="tc">00:00:00:00</div>
+      <div id="corner">
+        <input id="tc" value="00:00:00:00" spellcheck="false" title="Playhead position: click and type a timecode, or +/- frames (e.g. +25)">
+        <div id="tbtns">
+          <span id="b-snap" title="Snap in Timeline (S)"><svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 1.5v5a3.5 3.5 0 0 0 7 0v-5"/><path d="M1.5 1.5h3M8.5 1.5h3M1.5 4h3M8.5 4h3"/></svg></span>
+          <span id="b-link" title="Linked Selection (Shift+Cmd+E)"><svg width="14" height="12" viewBox="0 0 14 12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1" y="3.5" width="6" height="5" rx="2.5"/><rect x="7" y="3.5" width="6" height="5" rx="2.5"/></svg></span>
+          <span id="b-marker" title="Add Marker (M)"><svg width="11" height="12" viewBox="0 0 11 12" fill="currentColor"><path d="M1.5 1h8v6.5l-4 3.5-4-3.5z"/></svg></span>
+          <span id="b-wrench" title="Timeline Display Settings"><svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8.6 1.3a3 3 0 0 0-3.4 4l-3.9 3.9a1.1 1.1 0 0 0 1.6 1.6l3.9-3.9a3 3 0 0 0 4-3.4L9.1 5.2 7.8 3.9z"/></svg></span>
+        </div>
+      </div>
       <div id="heads"></div>
-      <div id="view"><canvas id="cv"></canvas></div>
+      <div id="view"><canvas id="cv"></canvas><div id="vbar"></div></div>
     </div>
     <div id="zoom">
       <div class="zbtn"><span id="zout" title="Zoom out (minus key)">&minus;</span><span id="zfit" title="Zoom to sequence (\)">&#8596;</span><span id="zin" title="Zoom in (plus key)">+</span></div>
       <div id="ztrack"><div id="zthumb"><div class="h l"></div><div class="h r"></div></div></div>
     </div>
-    <div id="foot"><div id="legend"></div><span id="keys">+ / - zoom &middot; \ fit &middot; Alt+scroll zoom &middot; drag a track edge or Alt + plus / minus for height &middot; &uarr;&darr; edits &middot; &larr;&rarr; frames</span></div>
+    <div id="foot"><div id="legend"></div><span id="keys">+ / - zoom &middot; \ fit &middot; &uarr;&darr; edits &middot; &larr;&rarr; frames &middot; Space / J K L play &middot; M marker &middot; I O in/out &middot; right-click for more</span></div>
   </div>
   <div id="tip"></div>
+  <div id="menu"></div>
   <script>
   /* Loader: runs navigator/nav.js fresh and reloads it (and nav.jsx) when the Toolkit's
    * install.sh touches /tmp/peny-toolkit/reload-stamp, like the main panel's loader. */
