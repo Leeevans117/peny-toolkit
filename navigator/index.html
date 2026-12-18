@@ -4,37 +4,58 @@
   <meta charset="utf-8">
   <title>Peny Grade Navigator</title>
   <style>
+    /* Laid out like Premiere's Timeline panel (18 Dec 2026, Lee: "replicate the timeline
+       controls and UI of the main timeline"): timecode top left over the track headers,
+       ruler, tracks with headers, horizontal zoom bar with round handles at the bottom. */
     :root {
       --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
       --mono: "SF Mono", Menlo, monospace;
-      --bg: #1e1f22; --card: #26282c; --field: #1a1b1e; --line: #3a3d42; --line-soft: #2e3034; --pane: #18191b;
-      --text: #e8eaed; --dim: #a3a8af; --faint: #6f747c; --accent: #3b8cff; --accent-soft: rgba(59, 140, 255, 0.18);
-      --fs: 12px;
+      --bg: #1d1d1d; --head: #232323; --card: #2b2b2b; --line: #3b3b3b; --line-soft: #2a2a2a;
+      --text: #dcdcdc; --dim: #a0a0a0; --faint: #6c6c6c; --blue: #2d8ceb; --blue-soft: rgba(45, 140, 235, 0.2);
+      --hw: 96px; --fs: 11px;
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: var(--fs)/1.3 var(--font); overflow: hidden; user-select: none; }
     #app { display: flex; flex-direction: column; height: 100%; }
-    #bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 4px 6px; border-bottom: 1px solid var(--line-soft); }
-    #bar select, #bar button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 6px; height: 22px; padding: 0 7px; outline: none; }
-    #bar select { max-width: 220px; }
-    #bar button:hover, #bar select:hover { border-color: #55595f; }
-    #bar button.on { border-color: var(--accent); background: var(--accent-soft); }
+    #bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; padding: 3px 6px; border-bottom: 1px solid #111; background: var(--head); }
+    #bar select, #bar button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 4px; height: 20px; padding: 0 6px; outline: none; }
+    #bar select { max-width: 200px; }
+    #bar button:hover, #bar select:hover { border-color: #5a5a5a; }
+    #bar button.on { border-color: var(--blue); background: var(--blue-soft); }
     #bar button.off { color: var(--faint); text-decoration: line-through; }
     #bar .grp { display: flex; gap: 2px; align-items: center; }
     #bar .lbl { color: var(--faint); margin-right: 2px; }
-    #tc { font-family: var(--mono); color: var(--dim); margin-left: auto; white-space: nowrap; }
-    #main { flex: 1; display: flex; min-height: 0; }
-    #heads { flex: none; width: 46px; position: relative; background: var(--pane); border-right: 1px solid var(--line-soft); }
-    .th { position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: center; gap: 3px; font-family: var(--mono); font-size: 10px; color: var(--dim); cursor: pointer; border-bottom: 1px solid var(--line-soft); }
-    .th.hid { color: var(--faint); text-decoration: line-through; }
-    .th.muted::after { content: "●"; color: #c7543b; font-size: 7px; }
-    #view { flex: 1; position: relative; min-width: 0; }
-    #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: pointer; }
-    #foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 6px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; }
+    #msg { color: var(--dim); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+    #main { flex: 1; display: grid; grid-template-columns: var(--hw) 1fr; grid-template-rows: 22px 1fr; min-height: 0; }
+    #tc { grid-column: 1; grid-row: 1; font: 13px/22px var(--mono); color: var(--blue); padding-left: 6px; background: var(--head); border-right: 1px solid #111; border-bottom: 1px solid #111; white-space: nowrap; overflow: hidden; cursor: default; }
+    #heads { grid-column: 1; grid-row: 2; position: relative; overflow: hidden; background: var(--head); border-right: 1px solid #111; }
+    #view { grid-column: 2; grid-row: 1 / span 2; position: relative; min-width: 0; }
+    #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: default; }
+    .th { position: absolute; left: 0; right: 0; display: flex; align-items: flex-start; gap: 4px; padding: 0 4px; border-bottom: 1px solid #151515; overflow: hidden; }
+    .th.a { background: #212121; }
+    .th .nm { flex: none; margin-top: 3px; min-width: 24px; height: 15px; padding: 0 3px; border: 1px solid #4a4a4a; border-radius: 3px; font: 10px/13px var(--mono); color: var(--dim); text-align: center; }
+    .th .tn { flex: 1; margin-top: 4px; font-size: 10px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .th .eye { flex: none; margin-top: 3px; width: 16px; height: 15px; display: flex; align-items: center; justify-content: center; border-radius: 3px; cursor: pointer; color: var(--dim); }
+    .th .eye:hover { background: #333; }
+    .th.hid .eye { color: #555; }
+    .th.hid .nm, .th.hid .tn { opacity: 0.45; }
+    .th.muted .nm { border-color: #7a3b2e; }
+    .th .grip { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; cursor: row-resize; z-index: 1; }
+    .th.small .tn, .th.tiny .eye, .th.tiny .nm { display: none; }
+    #zoom { flex: none; height: 16px; display: grid; grid-template-columns: var(--hw) 1fr; background: var(--head); border-top: 1px solid #111; }
+    #zoom .zbtn { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--dim); border-right: 1px solid #111; }
+    #zoom .zbtn span { cursor: pointer; padding: 0 4px; font: 12px/14px var(--mono); }
+    #zoom .zbtn span:hover { color: var(--text); }
+    #ztrack { position: relative; margin: 3px 6px; }
+    #zthumb { position: absolute; top: 0; bottom: 0; min-width: 22px; background: #4a4a4a; border-radius: 5px; cursor: grab; }
+    #zthumb:hover { background: #575757; }
+    #zthumb .h { position: absolute; top: -1px; width: 12px; height: 12px; border-radius: 50%; background: #c8c8c8; border: 2px solid #4a4a4a; cursor: ew-resize; }
+    #zthumb .h.l { left: -3px; } #zthumb .h.r { right: -3px; }
+    #foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 1px 6px; border-top: 1px solid #111; color: var(--faint); font-size: 10px; white-space: nowrap; overflow: hidden; background: var(--head); }
     #legend { display: flex; gap: 8px; overflow: hidden; }
     #legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; background: var(--c); vertical-align: -1px; }
-    #msg { margin-left: auto; }
-    #tip { position: fixed; pointer-events: none; display: none; background: #000; border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px; font-size: 11px; max-width: 360px; z-index: 9; }
+    #keys { margin-left: auto; }
+    #tip { position: fixed; pointer-events: none; display: none; background: #000; border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; font-size: 11px; max-width: 360px; z-index: 9; }
   </style>
 </head>
 <body>
@@ -42,24 +63,35 @@
     <div id="bar">
       <select id="seq" title="Open another sequence"></select>
       <div class="grp">
-        <button id="prev" title="Previous clip (Left arrow)">&#9664;</button>
-        <button id="next" title="Next clip (Right arrow)">&#9654;</button>
+        <button id="prev" title="Previous edit (Up arrow)">&#9664;</button>
+        <button id="next" title="Next edit (Down arrow)">&#9654;</button>
+      </div>
+      <div class="grp" id="tools"></div>
+      <div class="grp">
+        <button id="selall" title="Select All (Cmd+A)">Select all</button>
+        <button id="selnone" title="Deselect All (Cmd+Shift+A)">Deselect</button>
+      </div>
+      <div class="grp"><span class="lbl">Target</span>
+        <button id="tgtall" title="Target every track">All</button>
+        <button id="tgtnone" title="Untarget every track">None</button>
       </div>
       <div class="grp"><span class="lbl">Colour</span>
-        <button data-colour="type">Type</button><button data-colour="camera">Camera</button><button data-colour="label">Label</button>
+        <button data-colour="label">Label</button><button data-colour="type">Type</button><button data-colour="camera">Camera</button>
       </div>
       <div class="grp" id="types"><span class="lbl">Show</span></div>
-      <div class="grp">
-        <button id="fit" title="Fit the whole sequence (F)">Fit</button>
-        <button id="refresh" title="Read the sequence again">&#8635;</button>
-      </div>
-      <span id="tc">--:--:--:--</span>
+      <button id="refresh" title="Read the sequence again">&#8635;</button>
+      <span id="msg"></span>
     </div>
     <div id="main">
+      <div id="tc">00:00:00:00</div>
       <div id="heads"></div>
       <div id="view"><canvas id="cv"></canvas></div>
     </div>
-    <div id="foot"><div id="legend"></div><span id="msg"></span></div>
+    <div id="zoom">
+      <div class="zbtn"><span id="zout" title="Zoom out (-)">&minus;</span><span id="zfit" title="Zoom to sequence (\)">&#8596;</span><span id="zin" title="Zoom in (=)">+</span></div>
+      <div id="ztrack"><div id="zthumb"><div class="h l"></div><div class="h r"></div></div></div>
+    </div>
+    <div id="foot"><div id="legend"></div><span id="keys">= / - zoom &middot; \ fit &middot; Alt+scroll zoom &middot; drag a track edge or Shift+= / Shift+- for height &middot; &uarr;&darr; edits &middot; &larr;&rarr; frames</span></div>
   </div>
   <div id="tip"></div>
   <script>
