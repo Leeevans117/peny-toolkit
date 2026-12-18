@@ -993,9 +993,31 @@ function scrubTo(x, forceSnap) {
   act("go", { id: state.snap.id, t: state.pos }).then(function () { scrubPending = false; });
 }
 
+// Premiere takes keys like + - \ and Cmd+A for its own shortcuts before a panel sees them.
+// CEP lets a panel claim keys while it has focus (CSInterface registerKeyEventsInterest, CEP
+// 6.1+): a JSON string of Mac virtual key codes, each with its exact modifiers.
+var MAC_KEYS = { A: 0x00, S: 0x01, D: 0x02, F: 0x03, H: 0x04, Z: 0x06, X: 0x07, V: 0x09, E: 0x0E, T: 0x11,
+  Nine: 0x19, Equal: 0x18, Minus: 0x1B, Zero: 0x1D, O: 0x1F, I: 0x22, L: 0x25, J: 0x26, K: 0x28,
+  Return: 0x24, Backslash: 0x2A, M: 0x2E, Space: 0x31, Escape: 0x35, KeypadPlus: 0x45, KeypadMinus: 0x4E,
+  Home: 0x73, PageUp: 0x74, End: 0x77, PageDown: 0x79, Left: 0x7B, Right: 0x7C, Down: 0x7D, Up: 0x7E };
+function keyInterest() {
+  var out = [];
+  Object.keys(MAC_KEYS).forEach(function (k) {
+    for (var m = 0; m < 8; m++) {
+      var o = { keyCode: MAC_KEYS[k] };
+      if (m & 1) o.shiftKey = true; if (m & 2) o.altKey = true; if (m & 4) o.metaKey = true;
+      out.push(o);
+    }
+  });
+  return JSON.stringify(out);
+}
+function claimKeys(on) {
+  try { var c = window.__adobe_cep__; if (c && c.registerKeyEventsInterest) c.registerKeyEventsInterest(on ? keyInterest() : ""); } catch (e) {}
+}
+
 window.PenyNav = {
   start: function () {
-    drawButtons(); wire(); full();
+    drawButtons(); wire(); full(); claimKeys(true);
     timers.push(setInterval(poll, PLAY_POLL_MS));
     // playback ended in Premiere (no movement for a while) -> back to normal polling
     timers.push(setInterval(function () { if (state.speed && Date.now() - state.lastPosAt > 1500) { state.speed = 0; draw(); } }, 500));
@@ -1004,6 +1026,7 @@ window.PenyNav = {
     timers.forEach(clearInterval); timers = [];
     listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2], l[3]); }); listeners = [];
     if (state.anim) cancelAnimationFrame(state.anim.raf);
+    claimKeys(false);
   },
-  _state: state, _parseTimecode: function (s) { return parseTimecode(s); } // tests
+  _state: state, _parseTimecode: function (s) { return parseTimecode(s); }, _keyInterest: keyInterest // tests
 };

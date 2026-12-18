@@ -22,7 +22,8 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
   await page.exposeFunction("hostEval", hostEval);
   var files = {}; files[path.join(EXT, "navigator", "nav.js")] = fs.readFileSync(path.join(EXT, "navigator", "nav.js"), "utf-8");
   await page.addInitScript(function (a) {
-    window.__adobe_cep__ = { getSystemPath: function () { return "file://" + a.ext; }, evalScript: function (s, cb) { window.hostEval(s).then(cb); } };
+    window.__adobe_cep__ = { getSystemPath: function () { return "file://" + a.ext; }, evalScript: function (s, cb) { window.hostEval(s).then(cb); },
+      registerKeyEventsInterest: function (j) { (window.__keys = window.__keys || []).push(j); } };
     var path = { join: function () { return Array.prototype.join.call(arguments, "/").replace(/\/+/g, "/"); } };
     var cams = { red: "RED V-Raptor 8K VV", canon: "Canon EOS R5 Mark II" };
     var mods = {
@@ -289,8 +290,16 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     await page.click('[data-colour="label"]');
   });
   await shot("final");
+  await check("claims + - \\ and the other keys from Premiere (CEP key interest, Mac key codes, every modifier)", async function () {
+    var k = await page.evaluate(function () { return window.__keys; });
+    assert.strictEqual(k.length, 1); var a = JSON.parse(k[0]);
+    function has(code, mods) { return a.some(function (o) { return o.keyCode === code && !!o.shiftKey === !!mods.s && !!o.altKey === !!mods.a && !!o.metaKey === !!mods.m; }); }
+    assert(has(0x18, {}) && has(0x18, { s: 1 }) && has(0x1B, {}) && has(0x45, {}) && has(0x4E, {}) && has(0x2A, {}), "= + - keypad \\");
+    assert(has(0x18, { m: 1 }) && has(0x18, { a: 1 }) && has(0x00, { m: 1 }) && has(0x00, { m: 1, s: 1 }), "Cmd+= Opt+= Cmd+A Cmd+Shift+A");
+  });
   await check("stop() (install reload) leaves no handlers behind; no page errors", async function () {
     await page.evaluate(function () { window.PenyNav.stop(); });
+    assert.strictEqual(await page.evaluate(function () { return window.__keys[window.__keys.length - 1]; }), "", "keys handed back");
     var before = calls.length;
     await page.click("#next"); await page.keyboard.press("Meta+a"); await page.keyboard.press("m"); await page.waitForTimeout(200);
     assert.strictEqual(calls.length, before, "stopped panel still answered");
