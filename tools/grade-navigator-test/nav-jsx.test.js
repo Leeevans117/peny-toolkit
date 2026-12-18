@@ -138,4 +138,15 @@ check("double-click: nest opens at the matching frame, a clip goes to the Source
 check("play / stop through the QE player", function () {
   var x = fresh(); x.C("play", { speed: 1 }); x.C("play", { speed: -2 }); x.C("play", { speed: 0 }); assert.deepStrictEqual(x.g.played, [1, -2, 0]);
 });
+check("grade probe: reads every effect and property of the selected video clips, changes nothing", function () {
+  var x = fresh(), q = x.g.seqs[0];
+  x.C("select", { id: "1000", items: [{ kind: "V", track: 0, s: 0 }], linked: true });
+  var before = x.g.log.length, r = x.C("gradeProbe", {});
+  assert.strictEqual(r.ok, true); assert.strictEqual(r.clips.length, 1, "video only");
+  var lum = r.clips[0].fx.filter(function (f) { return f.name === "Lumetri Color"; })[0];
+  assert.strictEqual(lum.match, "AE.ADBE Lumetri"); assert.deepStrictEqual(lum.props[0], [0, "Exposure", "0.5", 0]);
+  assert.strictEqual(r.clips[0].src.getInputLUTID, "n/a");
+  assert.strictEqual(x.g.log.length, before, "no writes");
+  assert.strictEqual(x.C("gradeProbe", { all: true }).clips.length, 7);
+});
 console.log(pass + " passed (all)");

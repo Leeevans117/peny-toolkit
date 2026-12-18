@@ -18,7 +18,11 @@
       it.inPoint = time(c["in"] || 0);
       it.getSpeed = function () { return c.speed || 1; };
       it.isSpeedReversed = function () { return !!c.reversed; };
-      it.components = list((c.fx || []).concat(["Opacity", "Motion"]).map(function (n) { return { displayName: n }; }), "numItems");
+      it.components = list((c.fx || []).concat(["Opacity", "Motion"]).map(function (n) {
+        var props = n === "Lumetri Color" ? [["Exposure", 0.5], ["Input LUT", "CANON LUT"]] : [["Scale", 100]];
+        return { displayName: n, matchName: n === "Lumetri Color" ? "AE.ADBE Lumetri" : "AE.ADBE " + n,
+          properties: list(props.map(function (pp) { return { displayName: pp[0], getValue: function () { return pp[1]; }, isTimeVarying: function () { return false; } }; }), "numItems") };
+      }), "numItems");
       it._link = c.link || null;
       it.getLinkedItems = function () { var out = [it]; if (it._link) allItems.forEach(function (o) { if (o !== it && o._link === it._link) out.push(o); }); return list(out, "numItems"); };
       if (it.projectItem) {
@@ -48,6 +52,7 @@
       s.video.concat(s.audio).forEach(function (t) { (t.clips || []).forEach(function (c) { end = Math.max(end, c.end); }); });
       var q = { name: s.name, sequenceID: String(1000 + i), timebase: String(TPS / (s.fps || 25)), end: String(Math.round(end * TPS)), _pos: 0,
         videoTracks: list(s.video.map(track), "numTracks"), audioTracks: list(s.audio.map(track), "numTracks") };
+      [["videoTracks", "Video"], ["audioTracks", "Audio"]].forEach(function (k) { for (var ti = 0; ti < q[k[0]].length; ti++) q[k[0]][ti].clips.forEach(function (c) { c.mediaType = k[1]; }); });
       q.projectItem = { nodeId: "seqpi-" + s.name };
       q._in = 0; q._out = 0; q._markers = [];
       q.getInPointAsTime = function () { return time(q._in); };
