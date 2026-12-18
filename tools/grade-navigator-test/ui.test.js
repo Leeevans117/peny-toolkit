@@ -63,6 +63,11 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
   async function shot(n) { if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace(/\.png$/, "-" + n + ".png") }); }
   async function clearSel() { seq().getSelection().forEach(function (c) { c._sel = false; }); await page.waitForTimeout(400); }
 
+  await check("audio tracks start hidden (Lee: no sound in Color mode); the Audio button brings them back", async function () {
+    assert.deepStrictEqual((await S()).layout.map(function (r) { return r.k; }), ["V3", "V2", "V1"]);
+    assert.strictEqual(await page.locator('[data-type="audio"].off').count(), 1);
+    await page.click('[data-type="audio"]'); await page.waitForTimeout(100);
+  });
   await check("loads with no errors; video tracks over audio; label colours; snap + linked selection on", async function () {
     assert.deepStrictEqual(errors, []);
     assert.strictEqual(await page.locator("#seq option").count(), 2);
