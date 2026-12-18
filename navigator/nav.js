@@ -55,6 +55,9 @@ var DEFAULTS = { colour: "label", snap: true, linked: true, thumbs: true, waves:
   fxBadges: true, followSel: false, clickMoves: true, smooth: true, autoscroll: "page" };
 Object.keys(DEFAULTS).forEach(function (k) { if (prefs[k] === undefined) prefs[k] = DEFAULTS[k]; });
 prefs.hideTypes = prefs.hideTypes || {};
+// Lee, 18 Dec: no sound in Color mode. Audio tracks start hidden (once, also on Macs that
+// already saved settings); the Audio button under Show brings them back.
+if (!prefs.audioOffV1) { prefs.hideTypes.audio = true; prefs.audioOffV1 = true; }
 prefs.hideTracks = prefs.hideTracks || {}; // per sequence id: { "V2": true }
 prefs.heights = prefs.heights || {};       // { base: px, "V*": px, "V1": px }
 function savePrefs() { try { localStorage.setItem("penyNav", JSON.stringify(prefs)); } catch (e) {} }
