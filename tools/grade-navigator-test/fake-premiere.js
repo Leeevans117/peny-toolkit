@@ -21,7 +21,12 @@
       it.setSelected = function (v) { it._sel = !!v; log.push((v ? "select " : "deselect ") + it.name); };
       return it;
     }
-    function track(t, i) { return { name: t.name || "", isMuted: function () { return !!t.muted; }, clips: list((t.clips || []).map(clip), "numItems") }; }
+    function track(t, i) {
+      var tr = { name: t.name || "", _tgt: !!t.targeted, isMuted: function () { return !!t.muted; }, clips: list((t.clips || []).map(clip), "numItems") };
+      tr.isTargeted = function () { return tr._tgt; };
+      tr.setTargeted = function (v) { tr._tgt = !!v; log.push("target " + v); };
+      return tr;
+    }
     spec.sequences.forEach(function (s, i) {
       var end = 0;
       s.video.concat(s.audio).forEach(function (t) { (t.clips || []).forEach(function (c) { end = Math.max(end, c.end); }); });

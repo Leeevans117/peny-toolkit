@@ -45,8 +45,9 @@ $.global.PenyToolkit.nav = (function () {
   function tracks(seq, kind) {
     var list = kind === "V" ? seq.videoTracks : seq.audioTracks, out = [];
     for (var t = 0; t < list.numTracks; t++) {
-      var tr = list[t], muted = false, clips = [];
+      var tr = list[t], muted = false, targeted = false, clips = [];
       try { muted = !!tr.isMuted(); } catch (e) {}
+      try { targeted = !!tr.isTargeted(); } catch (eT) {}
       var cs = tr.clips;
       for (var c = 0; c < cs.numItems; c++) {
         var it = cs[c], pi = null, label = -1, path = "", dis = false;
@@ -58,7 +59,7 @@ $.global.PenyToolkit.nav = (function () {
         try { dis = !!it.disabled; } catch (e4) {}
         clips.push({ s: sec(it.start.ticks), e: sec(it.end.ticks), n: String(it.name), t: clipType(it, kind), l: label, p: path, d: dis, id: String(it.nodeId) });
       }
-      out.push({ k: kind, i: t, name: trackName(tr, kind, t), muted: muted, clips: clips });
+      out.push({ k: kind, i: t, name: trackName(tr, kind, t), muted: muted, targeted: targeted, clips: clips });
     }
     return out;
   }
@@ -69,6 +70,22 @@ $.global.PenyToolkit.nav = (function () {
     for (t = 0; t < seq.videoTracks.numTracks; t++) parts.push("v" + seq.videoTracks[t].clips.numItems);
     for (t = 0; t < seq.audioTracks.numTracks; t++) parts.push("a" + seq.audioTracks[t].clips.numItems);
     return parts.join(",");
+  }
+
+  // Selected clips' node ids, and a short signature of them for the poll.
+  function selection(seq) {
+    var out = [], sel = null;
+    try { sel = seq.getSelection(); } catch (e) {}
+    if (sel) for (var i = 0; i < sel.length; i++) { try { out.push(String(sel[i].nodeId)); } catch (e1) {} }
+    return out;
+  }
+  function selSig(ids) { return ids.length + ":" + (ids[0] || "") + ":" + (ids[ids.length - 1] || ""); }
+  function eachClip(seq, fn) {
+    var groups = [["V", seq.videoTracks], ["A", seq.audioTracks]];
+    for (var g = 0; g < 2; g++) for (var t = 0; t < groups[g][1].numTracks; t++) {
+      var cs = groups[g][1][t].clips;
+      for (var c = 0; c < cs.numItems; c++) fn(cs[c], groups[g][0], t);
+    }
   }
 
   function findItem(seq, kind, ti, s) {
@@ -82,7 +99,7 @@ $.global.PenyToolkit.nav = (function () {
     var sel = null;
     try { sel = seq.getSelection(); } catch (e0) {}
     if (sel && sel.length !== undefined) {
-      for (var i = 0; i < sel.length; i++) { try { sel[i].setSelected(false, false); } catch (e1) {} }
+      for (var i = 0; i < sel.length; i++) { try { sel[i].setSelected(false, i === sel.length - 1); } catch (e1) {} }
       return;
     }
     var groups = [seq.videoTracks, seq.audioTracks];
@@ -102,7 +119,7 @@ $.global.PenyToolkit.nav = (function () {
   N.poll = function () {
     var seq = seqNow();
     if (!seq) return { ok: true, none: true };
-    return { ok: true, id: String(seq.sequenceID), pos: seq.getPlayerPosition().seconds, sig: sig(seq) };
+    return { ok: true, id: String(seq.sequenceID), pos: seq.getPlayerPosition().seconds, sig: sig(seq), sel: selSig(selection(seq)) };
   };
 
   // Everything the panel draws.
@@ -112,7 +129,7 @@ $.global.PenyToolkit.nav = (function () {
     var seq = seqNow();
     if (!seq) return { ok: true, none: true, seqs: seqs };
     return { ok: true, id: String(seq.sequenceID), name: String(seq.name), fps: fps(seq), end: sec(seq.end), pos: seq.getPlayerPosition().seconds,
-      sig: sig(seq), video: tracks(seq, "V"), audio: tracks(seq, "A"), seqs: seqs };
+      sig: sig(seq), video: tracks(seq, "V"), audio: tracks(seq, "A"), seqs: seqs, sel: selection(seq) };
   };
 
   // Click: playhead to a time; with a clip, also make that clip the only selected one.
@@ -134,6 +151,57 @@ $.global.PenyToolkit.nav = (function () {
       }
     }
     return { ok: true, pos: seq.getPlayerPosition().seconds, selected: selected };
+  };
+
+  // Selection like the timeline. a.mode: "replace" (default), "add", "toggle"; a.items:
+  // [{kind, track, s}]; a.all: every clip (a.kinds "V"/"A" limits it); a.none: deselect all;
+  // a.from (seconds) with optional a.kind/a.track: every clip starting at or after it
+  // (Select Track Forward), a.back for at or before it.
+  N.select = function (a) {
+    var seq = seqNow();
+    if (!seq) return { ok: false, error: "No sequence open." };
+    if (a.id && String(seq.sequenceID) !== String(a.id)) return { ok: false, error: "The sequence changed. Try again." };
+    var mode = a.mode || "replace", list = [], i;
+    if (a.none) { deselectAll(seq); return { ok: true, sel: selection(seq) }; }
+    if (a.all || a.from !== undefined) {
+      var from = parseFloat(a.from);
+      eachClip(seq, function (it, k, t) {
+        if (a.kinds && a.kinds.indexOf(k) < 0) return;
+        if (a.kind && (a.kind !== k || parseInt(a.track, 10) !== t)) return;
+        if (!isNaN(from)) {
+          var st = sec(it.start.ticks), en = sec(it.end.ticks);
+          if (a.back ? st > from + 0.0005 : en <= from + 0.0005) return;
+        }
+        list.push(it);
+      });
+    }
+    var items = a.items || [];
+    for (i = 0; i < items.length; i++) { var it2 = findItem(seq, items[i].kind, parseInt(items[i].track, 10), parseFloat(items[i].s)); if (it2) list.push(it2); }
+    if (mode === "replace") deselectAll(seq);
+    for (i = 0; i < list.length; i++) {
+      var on = true;
+      if (mode === "toggle") { try { on = !list[i].isSelected(); } catch (e) {} }
+      list[i].setSelected(on, i === list.length - 1);
+    }
+    return { ok: true, sel: selection(seq), asked: list.length };
+  };
+
+  // Track targeting (the blue V1 / A1 boxes). a.tracks: [{kind, track, on}], or a.all with a.on.
+  N.target = function (a) {
+    var seq = seqNow();
+    if (!seq) return { ok: false, error: "No sequence open." };
+    var out = [], groups = [["V", seq.videoTracks], ["A", seq.audioTracks]], g, t, j;
+    for (g = 0; g < 2; g++) for (t = 0; t < groups[g][1].numTracks; t++) {
+      var want = null;
+      if (a.all && (!a.kinds || a.kinds.indexOf(groups[g][0]) >= 0)) want = !!a.on;
+      for (j = 0; a.tracks && j < a.tracks.length; j++) if (a.tracks[j].kind === groups[g][0] && parseInt(a.tracks[j].track, 10) === t) want = !!a.tracks[j].on;
+      var tr = groups[g][1][t];
+      if (want !== null) tr.setTargeted(want, true);
+      var now = null;
+      try { now = !!tr.isTargeted(); } catch (e) {}
+      out.push({ k: groups[g][0], i: t, targeted: now });
+    }
+    return { ok: true, tracks: out };
   };
 
   N.open = function (a) {

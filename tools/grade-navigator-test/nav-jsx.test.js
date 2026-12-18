@@ -68,4 +68,35 @@ check("a clip start between frames lands inside that clip", function () {
   var r = JSON.parse(c3.PenyToolkit.nav.call("go", { id: "1000", t: 9.5, kind: "V", track: 0, s: 9.5 }));
   assert(r.pos >= 9.5 && r.pos < 9.5 + 0.04, r.pos);
 });
+check("select: replace, toggle, add, all, none", function () {
+  var g = Fake.demo(), c4 = { app: g.app }; c4.$ = { global: c4 }; vm.createContext(c4); vm.runInContext(SRC, c4);
+  function C(n, a) { return JSON.parse(c4.PenyToolkit.nav.call(n, a)); }
+  var q = g.seqs[0], names = function () { return q.getSelection().map(function (c) { return c.name; }).sort().join(","); };
+  var r = C("select", { id: "1000", items: [{ kind: "V", track: 0, s: 0 }, { kind: "V", track: 0, s: 4 }] });
+  assert.strictEqual(names(), "A001_C003.R3D,IMG_0101.MP4"); assert.strictEqual(r.sel.length, 2);
+  C("select", { id: "1000", items: [{ kind: "V", track: 0, s: 0 }], mode: "toggle" }); assert.strictEqual(names(), "IMG_0101.MP4");
+  C("select", { id: "1000", items: [{ kind: "A", track: 1, s: 0 }], mode: "add" }); assert.strictEqual(names(), "IMG_0101.MP4,Music.wav");
+  r = C("select", { id: "1000", all: true }); assert.strictEqual(r.sel.length, 10);
+  r = C("select", { id: "1000", none: true }); assert.strictEqual(r.sel.length, 0); assert.strictEqual(names(), "");
+  assert.strictEqual(C("poll").sel, "0::");
+  assert.strictEqual(C("select", { id: "zz", all: true }).ok, false);
+});
+check("select track forward / backward, all tracks or one", function () {
+  var g = Fake.demo(), c5 = { app: g.app }; c5.$ = { global: c5 }; vm.createContext(c5); vm.runInContext(SRC, c5);
+  function C(n, a) { return JSON.parse(c5.PenyToolkit.nav.call(n, a)); }
+  var q = g.seqs[0], names = function () { return q.getSelection().map(function (c) { return c.name; }).sort().join(","); };
+  C("select", { id: "1000", from: 12 }); assert.strictEqual(names(), "Music.wav,Nest 1,Title"); // Music spans 12, so it is included
+  C("select", { id: "1000", from: 12, kind: "V", track: 0 }); assert.strictEqual(names(), "Nest 1");
+  C("select", { id: "1000", from: 4, back: true, kind: "V", track: 0 }); assert.strictEqual(names(), "A001_C003.R3D,IMG_0101.MP4");
+  var snap2 = C("snapshot"); assert.strictEqual(snap2.sel.length, 2);
+});
+check("target: one track, all on, all off", function () {
+  var g = Fake.demo(), c6 = { app: g.app }; c6.$ = { global: c6 }; vm.createContext(c6); vm.runInContext(SRC, c6);
+  function C(n, a) { return JSON.parse(c6.PenyToolkit.nav.call(n, a)); }
+  var r = C("target", { tracks: [{ kind: "V", track: 1, on: true }] });
+  assert.deepStrictEqual(r.tracks.filter(function (t) { return t.targeted; }).map(function (t) { return t.k + t.i; }), ["V1"]);
+  r = C("target", { all: true, on: true }); assert.strictEqual(r.tracks.filter(function (t) { return t.targeted; }).length, 5);
+  r = C("target", { all: true, on: false }); assert.strictEqual(r.tracks.filter(function (t) { return t.targeted; }).length, 0);
+  assert.strictEqual(C("snapshot").video[0].targeted, false);
+});
 console.log(pass + " passed (all)");

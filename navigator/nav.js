@@ -1,20 +1,26 @@
-/* Peny Grade Navigator, panel side. Lee, 17 Dec 2026 (after aescripts' Grade Navigator).
- * Premiere 27's Color mode hides the timeline; this panel docks under the Program Monitor
- * and draws the active sequence: every track and cut, the playhead, the clip under it.
- * - Click a clip: playhead to that point and that clip becomes the only selected clip.
- *   Click the ruler or drag on it: playhead only. Left/Right (or the arrows): previous /
- *   next clip start on the shown video tracks.
- * - Hide tracks (click a track name; panel only, Premiere's own track eye is not touched)
- *   and hide clips by type (Video, Stills, Graphics, Adjustment, Nests, Audio).
- * - Colour clips by type, by camera (read from the files, core/camera.js) or by label.
- * - Sequence list opens any sequence in the project.
- * Wheel scrolls, Ctrl/Alt/Cmd + wheel (or pinch) zooms, F fits. Settings stay in localStorage.
+/* Peny Grade Navigator, panel side. Lee, 17 Dec 2026 (after aescripts' Grade Navigator);
+ * 18 Dec 2026: laid out and driven like Premiere's own Timeline panel (Lee: "replicate the
+ * timeline controls and UI", "select all ... everything you can do in a normal timeline",
+ * select and navigate only, no editing).
+ * Premiere 27's Color mode hides the timeline; this panel docks under the Program Monitor.
+ * - Selection tool (V): click a clip = select it and move the playhead there; Shift-click
+ *   adds/removes; drag on empty space = box select (Shift adds); click empty = deselect.
+ *   Track Select Forward (A) / Backward (Shift+A): every clip from the click on; Shift-click
+ *   with them = that track only. Cmd+A select all, Cmd+Shift+A deselect all.
+ * - Ruler: click or drag to move the playhead. Up/Down previous/next edit, Left/Right one
+ *   frame (Shift: five), Home/End.
+ * - Zoom: = / - (around the playhead), \ fit, Alt or Cmd + scroll, zoom bar with handles.
+ *   Track height: drag a track's bottom edge, Alt+scroll on its header, Shift+= / Shift+-
+ *   for all tracks. Scroll moves along (or up/down when the tracks do not fit).
+ * - Track header: eye = hide the track in the navigator only; V1/A1 box = Premiere's track
+ *   targeting (blue when targeted).
+ * - Show buttons hide clip types; colour by label (as Premiere), type or camera; sequence list.
  * Loaded by navigator/index.html with require and ROOT; exposes window.PenyNav {start, stop}. */
 var fs = require("fs"), path = require("path"), os = require("os");
 var camera = require(path.join(ROOT, "core", "camera.js"));
 var CAMERA_CACHE = path.join(os.homedir(), ".peny-toolkit", "selects-cameras.json"); // shared with Selects Setup
 
-var POLL_MS = 250, FULL_MS = 10000, RULER = 16;
+var POLL_MS = 250, FULL_MS = 10000, RULER = 22, MIN_H = 18, MAX_H = 160;
 var TYPES = [
   { id: "video", label: "Video", c: "#4d7fd0" }, { id: "still", label: "Stills", c: "#2aa29e" },
   { id: "graphic", label: "Graphics", c: "#d0569a" }, { id: "adjustment", label: "Adjust", c: "#8f6fd6" },
@@ -26,17 +32,19 @@ var LABELS = [["Violet", "#a38ad3"], ["Iris", "#6a7ee6"], ["Caribbean", "#29d0a7
   ["Forest", "#4f9a3c"], ["Rose", "#e64f83"], ["Mango", "#f3a93a"], ["Purple", "#8c4bc6"], ["Blue", "#2f5fe0"], ["Teal", "#2aa29e"],
   ["Magenta", "#e03ccb"], ["Tan", "#c4a27a"], ["Green", "#4fc24a"], ["Brown", "#8a5a2f"], ["Yellow", "#e7d23a"]];
 var CAM_COLOURS = ["#4d7fd0", "#e0884a", "#3fb27f", "#d0569a", "#c9b33c", "#8f6fd6", "#2aa2c9", "#c75a4a", "#7fae3c", "#b07cc6"];
+var BLUE = "#2d8ceb";
 
 var $ = function (id) { return document.getElementById(id); };
 var cv = $("cv"), ctx = cv.getContext("2d");
 var state = {
-  snap: null, pos: 0, sig: "", busy: false, lastFull: 0, fullMs: 0, cams: {}, camBusy: false,
-  view: { start: 0, pps: 0 }, fitted: false, layout: [], drag: null, followPlay: true
+  snap: null, pos: 0, sig: "", selSig: "", sel: {}, busy: false, lastFull: 0, fullMs: 0, cams: {}, camBusy: false,
+  view: { start: 0, pps: 0 }, vScroll: 0, contentH: 0, fitted: false, layout: [], drag: null, tool: "select"
 };
 var prefs = (function () { try { return JSON.parse(localStorage.getItem("penyNav") || "{}"); } catch (e) { return {}; } }());
-prefs.colour = prefs.colour || "type";
+prefs.colour = prefs.colour || "label";
 prefs.hideTypes = prefs.hideTypes || {};
 prefs.hideTracks = prefs.hideTracks || {}; // per sequence id: { "V2": true }
+prefs.heights = prefs.heights || {};       // { base: px, "V1": px }
 function savePrefs() { try { localStorage.setItem("penyNav", JSON.stringify(prefs)); } catch (e) {} }
 
 var listeners = [], timers = [];
@@ -63,8 +71,9 @@ function act(name, args) {
     (function tryNow() { if (state.busy) return setTimeout(tryNow, 30); call(name, args).then(resolve); }());
   });
 }
-
 function msg(t) { $("msg").textContent = t || ""; }
+function selSig(ids) { return ids.length + ":" + (ids[0] || "") + ":" + (ids[ids.length - 1] || ""); }
+function setSel(ids) { state.sel = {}; (ids || []).forEach(function (id) { state.sel[id] = 1; }); state.selSig = selSig(ids || []); }
 
 // ---- Reading the sequence ----
 function full() {
@@ -74,9 +83,9 @@ function full() {
     state.fullMs = Date.now() - t0; state.lastFull = Date.now();
     if (!r.ok) { msg(r.error); return; }
     var changedSeq = !state.snap || state.snap.id !== r.id;
-    state.snap = r; state.sig = r.sig; state.pos = r.pos || 0;
-    if (changedSeq) state.fitted = false;
-    drawSeqList(); drawHeads();
+    state.snap = r; state.sig = r.sig; state.pos = r.pos || 0; setSel(r.sel);
+    if (changedSeq) { state.fitted = false; state.vScroll = 0; }
+    drawSeqList();
     if (prefs.colour === "camera") readCameras();
     draw();
   });
@@ -86,13 +95,12 @@ function poll() {
   call("poll").then(function (r) {
     if (!r || !r.ok) return;
     if (r.none) { if (state.snap && !state.snap.none) full(); return; }
-    var stale = !state.snap || r.id !== state.snap.id || r.sig !== state.sig;
+    var stale = !state.snap || r.id !== state.snap.id || r.sig !== state.sig || r.sel !== state.selSig;
     if (!stale && state.fullMs < 1500 && Date.now() - state.lastFull > FULL_MS) stale = true; // trims, labels
     if (r.pos !== state.pos) { state.pos = r.pos; follow(); }
     if (stale) full(); else draw();
   });
 }
-
 function readCameras() {
   if (state.camBusy || !state.snap || state.snap.none) return;
   var list = [], seen = {};
@@ -105,7 +113,7 @@ function readCameras() {
   }, function (e) { state.camBusy = false; msg("Cameras: " + e.message); });
 }
 
-// ---- Layout ----
+// ---- Layout: tracks ----
 function trackKey(tr) { return tr.k + (tr.i + 1); }
 function hiddenTracks() { var id = state.snap && state.snap.id; return (id && prefs.hideTracks[id]) || {}; }
 function shownTracks() {
@@ -114,42 +122,76 @@ function shownTracks() {
   if (!prefs.hideTypes.audio) out = out.concat(s.audio);
   return out;
 }
-function layout() {
-  var rows = shownTracks(), h = cv.clientHeight - RULER, hid = hiddenTracks();
-  var open = rows.filter(function (tr) { return !hid[trackKey(tr)]; }).length, shut = rows.length - open;
-  var gap = state.snap && state.snap.audio.length && !prefs.hideTypes.audio ? 4 : 0;
-  var th = open ? Math.max(10, Math.min(40, (h - shut * 6 - gap) / open)) : 0, y = RULER;
-  state.layout = rows.map(function (tr) {
-    var hgt = hid[trackKey(tr)] ? 6 : th;
-    if (tr.k === "A" && tr.i === 0) y += gap;
-    var row = { tr: tr, y: y, h: hgt, hidden: !!hid[trackKey(tr)] }; y += hgt; return row;
-  });
+function baseHeight(rows) {
+  if (prefs.heights.base) return prefs.heights.base;
+  var avail = cv.clientHeight - RULER - 6;
+  return Math.max(MIN_H + 4, Math.min(48, Math.floor(avail / Math.max(1, rows.length))));
 }
+function trackHeight(tr, base) { return prefs.heights[trackKey(tr)] || base; }
+function layout() {
+  var rows = shownTracks(), base = baseHeight(rows), y = 0;
+  var gap = state.snap && state.snap.audio.length && !prefs.hideTypes.audio ? 6 : 0;
+  state.layout = rows.map(function (tr) {
+    if (tr.k === "A" && tr.i === 0) y += gap;
+    var h = trackHeight(tr, base), row = { tr: tr, top: y, h: h, hidden: !!hiddenTracks()[trackKey(tr)] };
+    y += h; return row;
+  });
+  state.contentH = y;
+  var viewH = cv.clientHeight - RULER;
+  state.vScroll = Math.max(0, Math.min(state.vScroll, state.contentH - viewH));
+  state.layout.forEach(function (r) { r.y = RULER + r.top - state.vScroll; });
+}
+function setHeight(key, h) {
+  h = Math.max(MIN_H, Math.min(MAX_H, Math.round(h)));
+  if (key === "base") { prefs.heights = { base: h }; } else prefs.heights[key] = h;
+  savePrefs(); draw();
+}
+function allHeights(dir) {
+  var rows = shownTracks(), base = baseHeight(rows);
+  setHeight("base", base * (dir > 0 ? 1.25 : 0.8));
+}
+
+// ---- Layout: time ----
 function x2t(x) { return state.view.start + x / state.view.pps; }
 function t2x(t) { return (t - state.view.start) * state.view.pps; }
+function fitPps() { return Math.max(0.0001, (cv.clientWidth - 8) / Math.max(1, state.snap.end)); }
+function maxPps() { return (state.snap.fps || 25) * 60; } // one frame = 60 px
 function fit() {
   var s = state.snap; if (!s || s.none) return;
-  state.view.pps = Math.max(0.0001, (cv.clientWidth - 8) / Math.max(1, s.end));
-  state.view.start = 0; state.fitted = true;
+  state.view.pps = fitPps(); state.view.start = 0; state.fitted = true;
+}
+function clampView() {
+  var s = state.snap, vis = cv.clientWidth / state.view.pps;
+  state.view.start = Math.max(0, Math.min(state.view.start, Math.max(0, s.end - vis * 0.5)));
+}
+function zoomAt(k, t, x) {
+  var s = state.snap; if (!s || s.none) return;
+  state.view.pps = Math.max(fitPps() * 0.5, Math.min(maxPps(), state.view.pps * k));
+  state.view.start = Math.max(0, t - x / state.view.pps);
+  clampView(); state.fitted = true; draw();
+}
+// = / - zoom around the playhead when it is on screen, else around the middle (as Premiere).
+function zoomKey(k) {
+  var w = cv.clientWidth, px = t2x(state.pos);
+  if (px >= 0 && px <= w) zoomAt(k, state.pos, px); else zoomAt(k, x2t(w / 2), w / 2);
 }
 function follow() {
   if (!state.snap || state.drag) return;
   var w = cv.clientWidth, x = t2x(state.pos);
-  if (x < 0 || x > w) state.view.start = Math.max(0, state.pos - (w * 0.1) / state.view.pps);
+  if (x < 0 || x > w) { state.view.start = Math.max(0, state.pos - (w * 0.1) / state.view.pps); clampView(); }
 }
 
 // ---- Clip helpers ----
 function typeShown(c) { return !prefs.hideTypes[c.t]; }
 function colourOf(c) {
-  if (prefs.colour === "label") return c.l >= 0 && LABELS[c.l] ? LABELS[c.l][1] : "#55595f";
+  if (prefs.colour === "label") return c.l >= 0 && LABELS[c.l] ? LABELS[c.l][1] : "#6a6a6a";
   if (prefs.colour === "camera" && c.t !== "audio") {
     var cam = state.cams[c.p];
-    if (!cam) return "#55595f";
-    var names = camerasInUse();
-    return CAM_COLOURS[names.indexOf(cam) % CAM_COLOURS.length];
+    if (!cam) return "#6a6a6a";
+    return CAM_COLOURS[camerasInUse().indexOf(cam) % CAM_COLOURS.length];
   }
   for (var i = 0; i < TYPES.length; i++) if (TYPES[i].id === c.t) return TYPES[i].c;
-  return "#55595f";
+  return "#6a6a6a";
 }
 function camerasInUse() {
   var names = [];
@@ -167,45 +209,82 @@ function stepClips() {
   });
   return out;
 }
-// The topmost shown clip at time t (the one being graded).
 function topAt(t) {
-  var list = stepClips(), best = null;
-  list.forEach(function (x) { if (x.c.s <= t + 1e-6 && t < x.c.e - 1e-6 && !x.c.d && (!best || x.tr.i > best.tr.i)) best = x; });
+  var best = null;
+  stepClips().forEach(function (x) { if (x.c.s <= t + 1e-6 && t < x.c.e - 1e-6 && !x.c.d && (!best || x.tr.i > best.tr.i)) best = x; });
   return best;
 }
+function frame() { return 1 / ((state.snap && state.snap.fps) || 25); }
+// Up/Down: previous/next edit point (clip starts and ends) on the shown video tracks.
 function step(dir) {
   var s = state.snap; if (!s || s.none) return;
-  var half = 0.5 / (s.fps || 25), starts = [];
-  stepClips().forEach(function (x) { if (!x.c.d) starts.push(x.c.s); });
-  starts.sort(function (a, b) { return a - b; });
+  var half = frame() / 2, pts = [];
+  stepClips().forEach(function (x) { if (!x.c.d) { pts.push(x.c.s); pts.push(x.c.e); } });
+  pts.sort(function (a, b) { return a - b; });
   var t = null, i;
-  if (dir > 0) { for (i = 0; i < starts.length; i++) if (starts[i] > state.pos + half) { t = starts[i]; break; } }
-  else { for (i = starts.length - 1; i >= 0; i--) if (starts[i] < state.pos - half) { t = starts[i]; break; } }
-  if (t === null) { msg(dir > 0 ? "Last clip." : "First clip."); return; }
-  var top = topAt(t);
-  goTo(t, top);
+  if (dir > 0) { for (i = 0; i < pts.length; i++) if (pts[i] > state.pos + half && pts[i] < s.end - half) { t = pts[i]; break; } }
+  else { for (i = pts.length - 1; i >= 0; i--) if (pts[i] < state.pos - half) { t = pts[i]; break; } }
+  if (t === null) { msg(dir > 0 ? "Last edit." : "First edit."); return; }
+  goTo(t, topAt(t));
 }
+function nudge(frames) { if (!state.snap || state.snap.none) return; movePlayhead(Math.max(0, Math.min(state.snap.end, state.pos + frames * frame()))); }
+function movePlayhead(t) {
+  state.pos = t; follow(); draw();
+  return act("go", { id: state.snap.id, t: t }).then(function (r) { if (r && r.ok) { state.pos = r.pos; draw(); } else if (r) msg(r.error); });
+}
+// Click on a clip with the selection tool: playhead there, that clip the only one selected.
 function goTo(t, hit) {
   var args = { id: state.snap.id, t: t };
   if (hit) { args.kind = hit.tr.k; args.track = hit.tr.i; args.s = hit.c.s; }
-  state.pos = t; follow(); draw();
+  state.pos = t; follow();
+  if (hit) setSel([hit.c.id]);
+  draw();
   return act("go", args).then(function (r) {
     if (!r || !r.ok) { msg(r ? r.error : "Premiere did not answer."); return; }
-    state.pos = r.pos; msg(hit ? (r.selected ? hit.c.n : hit.c.n + " (not selected)") : ""); draw();
+    state.pos = r.pos; msg(hit && !r.selected ? hit.c.n + " (Premiere did not select it)" : "");
+    if (hit) refreshSel();
+    draw();
   });
 }
+function select(args) {
+  args.id = state.snap.id;
+  return act("select", args).then(function (r) {
+    if (!r || !r.ok) { msg(r ? r.error : "Premiere did not answer."); return; }
+    setSel(r.sel); msg(r.sel.length ? r.sel.length + " selected" : ""); draw();
+  });
+}
+function refreshSel() { return act("select", { id: state.snap.id, items: [], mode: "add" }).then(function (r) { if (r && r.ok) { setSel(r.sel); draw(); } }); }
+function itemArg(x) { return { kind: x.tr.k, track: x.tr.i, s: x.c.s }; }
+function target(args) {
+  return act("target", args).then(function (r) {
+    if (!r || !r.ok) { msg(r ? r.error : "Premiere did not answer."); return; }
+    r.tracks.forEach(function (t) {
+      var list = t.k === "V" ? state.snap.video : state.snap.audio;
+      if (list[t.i]) list[t.i].targeted = t.targeted;
+    });
+    draw();
+  });
+}
+function rowAt(y) {
+  for (var i = 0; i < state.layout.length; i++) { var r = state.layout[i]; if (y >= r.y && y < r.y + r.h) return r; }
+  return null;
+}
 function hitTest(x, y) {
-  var t = x2t(x);
-  for (var i = 0; i < state.layout.length; i++) {
-    var row = state.layout[i];
-    if (row.hidden || y < row.y || y >= row.y + row.h) continue;
-    for (var j = 0; j < row.tr.clips.length; j++) {
-      var c = row.tr.clips[j];
-      if (typeShown(c) && c.s <= t && t < c.e) return { tr: row.tr, c: c };
-    }
-    return null;
+  var row = rowAt(y), t = x2t(x);
+  if (!row || row.hidden) return null;
+  for (var j = 0; j < row.tr.clips.length; j++) {
+    var c = row.tr.clips[j];
+    if (typeShown(c) && c.s <= t && t < c.e) return { tr: row.tr, c: c };
   }
   return null;
+}
+function clipsInBox(x0, y0, x1, y1) {
+  var a = x2t(Math.min(x0, x1)), b = x2t(Math.max(x0, x1)), top = Math.min(y0, y1), bot = Math.max(y0, y1), out = [];
+  state.layout.forEach(function (row) {
+    if (row.hidden || row.y + row.h <= top || row.y >= bot) return;
+    row.tr.clips.forEach(function (c) { if (typeShown(c) && c.e > a && c.s < b) out.push({ tr: row.tr, c: c }); });
+  });
+  return out;
 }
 
 // ---- Drawing ----
@@ -215,62 +294,115 @@ function tc(t, f) {
   function p(n) { return (n < 10 ? "0" : "") + n; }
   return p(Math.floor(s / 3600)) + ":" + p(Math.floor(s / 60) % 60) + ":" + p(s % 60) + ":" + p(ff);
 }
+function rr(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r); ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h); ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r); ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+}
+function lighten(hex, k) {
+  var n = parseInt(hex.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  r = Math.round(r + (255 - r) * k); g = Math.round(g + (255 - g) * k); b = Math.round(b + (255 - b) * k);
+  return "rgb(" + r + "," + g + "," + b + ")";
+}
+function drawRuler(w, s) {
+  ctx.fillStyle = "#232323"; ctx.fillRect(0, 0, w, RULER);
+  ctx.fillStyle = "#111"; ctx.fillRect(0, RULER - 1, w, 1);
+  var f = s.fps || 25, steps = [1 / f, 2 / f, 5 / f, 10 / f, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+  var major = steps.filter(function (v) { return v * state.view.pps >= 90; })[0] || 3600;
+  var minor = steps.filter(function (v) { return v * state.view.pps >= 9; })[0] || major;
+  var t0 = Math.floor(x2t(0) / minor) * minor, t1 = x2t(w);
+  ctx.fillStyle = "#555";
+  for (var t = t0; t < t1; t += minor) ctx.fillRect(Math.round(t2x(t)) + 0.5, RULER - 5, 1, 4);
+  ctx.font = "10px Menlo, monospace"; ctx.textBaseline = "top";
+  for (t = Math.floor(x2t(0) / major) * major; t < t1; t += major) {
+    var rx = Math.round(t2x(t)) + 0.5;
+    ctx.fillStyle = "#777"; ctx.fillRect(rx, RULER - 10, 1, 9);
+    ctx.fillStyle = "#9a9a9a"; ctx.fillText(tc(t, f), rx + 3, 3);
+  }
+}
 function draw() {
   var dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = "#1d1d1d"; ctx.fillRect(0, 0, w, h);
   var s = state.snap;
-  if (!s || s.none) { ctx.fillStyle = "#6f747c"; ctx.font = "12px -apple-system, sans-serif"; ctx.fillText(s ? "No sequence open." : "Reading Premiere…", 10, 30); drawHeads(); return; }
+  if (!s || s.none) {
+    ctx.fillStyle = "#6c6c6c"; ctx.font = "12px -apple-system, sans-serif"; ctx.textBaseline = "alphabetic";
+    ctx.fillText(s ? "No sequence open." : "Reading Premiere…", 10, 40); state.layout = []; drawHeads(); drawZoom(); return;
+  }
   if (!state.fitted || !state.view.pps) fit();
   layout(); drawHeads();
-  // ruler
-  ctx.fillStyle = "#18191b"; ctx.fillRect(0, 0, w, RULER);
-  var stepSec = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].filter(function (v) { return v * state.view.pps >= 70; })[0] || 3600;
-  ctx.font = "9px Menlo, monospace"; ctx.textBaseline = "middle";
-  for (var tt = Math.floor(x2t(0) / stepSec) * stepSec; tt < x2t(w); tt += stepSec) {
-    var rx = Math.round(t2x(tt)) + 0.5;
-    ctx.fillStyle = "#3a3d42"; ctx.fillRect(rx, RULER - 5, 1, 5);
-    ctx.fillStyle = "#6f747c"; ctx.fillText(tc(tt, s.fps).slice(0, 8), rx + 3, RULER / 2);
-  }
-  var cur = topAt(state.pos);
+  ctx.save(); ctx.beginPath(); ctx.rect(0, RULER, w, h - RULER); ctx.clip();
   state.layout.forEach(function (row) {
-    ctx.fillStyle = row.tr.k === "V" ? "#202124" : "#1d1f1e";
-    ctx.fillRect(0, row.y, w, row.h - 1);
+    if (row.y + row.h < RULER || row.y > h) return;
+    ctx.fillStyle = row.tr.k === "V" ? "#1f1f1f" : "#1b1b1b";
+    ctx.fillRect(0, row.y, w, row.h);
+    ctx.fillStyle = "#151515"; ctx.fillRect(0, row.y + row.h - 1, w, 1);
     if (row.hidden) return;
     var dimTrack = row.tr.muted;
     row.tr.clips.forEach(function (c) {
       if (!typeShown(c)) return;
       var x0 = t2x(c.s), x1 = t2x(c.e);
       if (x1 < 0 || x0 > w) return;
-      var cx = Math.max(-2, x0), cw = Math.min(w + 2, x1) - cx;
-      ctx.globalAlpha = c.d || dimTrack ? 0.35 : 0.9;
-      ctx.fillStyle = colourOf(c);
-      ctx.fillRect(cx, row.y + 1, Math.max(1, cw - 1), row.h - 3);
+      var cx = Math.max(-4, x0), cw = Math.min(w + 4, x1) - cx, sel = !!state.sel[c.id], col = colourOf(c);
+      ctx.globalAlpha = c.d || dimTrack ? 0.4 : 1;
+      rr(cx + 0.5, row.y + 1.5, Math.max(1, cw - 1), row.h - 4, 2);
+      ctx.fillStyle = sel ? lighten(col, 0.45) : col; ctx.fill();
+      ctx.strokeStyle = sel ? "#fff" : "rgba(0,0,0,0.6)"; ctx.lineWidth = 1; ctx.stroke();
       ctx.globalAlpha = 1;
-      if (cw > 3) { ctx.fillStyle = "rgba(0,0,0,0.55)"; ctx.fillRect(Math.round(x1) - 1, row.y + 1, 1, row.h - 3); } // cut
-      if (cw > 40 && row.h >= 14) {
+      if (cw > 30 && row.h >= 16) {
         ctx.save(); ctx.beginPath(); ctx.rect(cx + 3, row.y, cw - 6, row.h); ctx.clip();
-        ctx.fillStyle = "rgba(255,255,255,0.9)"; ctx.font = "10px -apple-system, sans-serif"; ctx.textBaseline = "middle";
-        ctx.fillText(c.n, cx + 4, row.y + row.h / 2); ctx.restore();
+        ctx.font = "10px -apple-system, sans-serif"; ctx.textBaseline = "top";
+        ctx.fillStyle = sel ? "#111" : "rgba(0,0,0,0.85)";
+        ctx.fillText((c.t === "nest" ? "⧉ " : "") + c.n, Math.max(cx, 0) + 4, row.y + 4);
+        ctx.restore();
       }
-      if (cur && cur.c === c) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.strokeRect(cx + 1, row.y + 2, Math.max(1, cw - 3), row.h - 5); }
     });
   });
+  if (state.drag && state.drag.box) {
+    var d = state.drag;
+    ctx.fillStyle = "rgba(45,140,235,0.15)"; ctx.strokeStyle = BLUE; ctx.lineWidth = 1;
+    ctx.fillRect(Math.min(d.x0, d.x1), Math.min(d.y0, d.y1), Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
+    ctx.strokeRect(Math.min(d.x0, d.x1) + 0.5, Math.min(d.y0, d.y1) + 0.5, Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
+  }
+  ctx.restore();
+  drawRuler(w, s);
+  // playhead: blue line with the head on the ruler
   var px = Math.round(t2x(state.pos)) + 0.5;
-  ctx.fillStyle = "#ff4b4b"; ctx.fillRect(px - 0.5, 0, 1.5, h);
-  ctx.beginPath(); ctx.moveTo(px - 5, 0); ctx.lineTo(px + 5, 0); ctx.lineTo(px, 7); ctx.fill();
-  $("tc").textContent = tc(state.pos, s.fps) + (cur ? "  " + cur.c.n : "");
-  drawLegend();
+  if (px > -8 && px < w + 8) {
+    ctx.fillStyle = BLUE; ctx.fillRect(px - 0.5, RULER - 2, 1, h);
+    ctx.beginPath(); ctx.moveTo(px - 6, 4); ctx.lineTo(px + 6, 4); ctx.lineTo(px + 6, 12); ctx.lineTo(px, RULER - 2); ctx.lineTo(px - 6, 12); ctx.closePath(); ctx.fill();
+  }
+  var cur = topAt(state.pos);
+  $("tc").textContent = tc(state.pos, s.fps);
+  $("tc").title = cur ? cur.c.n : "";
+  drawZoom(); drawLegend();
 }
+var EYE = '<svg width="13" height="9" viewBox="0 0 13 9" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1 4.5C2.6 1.8 4.4.8 6.5.8s3.9 1 5.5 3.7C10.4 7.2 8.6 8.2 6.5 8.2S2.6 7.2 1 4.5z"/><circle cx="6.5" cy="4.5" r="1.6"/></svg>';
+var EYE_OFF = '<svg width="13" height="9" viewBox="0 0 13 9" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1 4.5C2.6 1.8 4.4.8 6.5.8s3.9 1 5.5 3.7C10.4 7.2 8.6 8.2 6.5 8.2S2.6 7.2 1 4.5z"/><path d="M1.5 8.3l10-7.6"/></svg>';
+var SPK = '<svg width="11" height="10" viewBox="0 0 11 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1 3.5h2l3-2.5v8l-3-2.5H1z"/><path d="M8 3c.8.6.8 3.4 0 4M9.5 1.8c1.6 1.4 1.6 5 0 6.4"/></svg>';
+var SPK_OFF = '<svg width="11" height="10" viewBox="0 0 11 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1 3.5h2l3-2.5v8l-3-2.5H1z"/><path d="M7.5 3l3 4M10.5 3l-3 4"/></svg>';
 function drawHeads() {
-  var el = $("heads"), html = "", hid = hiddenTracks();
+  var el = $("heads"), html = "";
   state.layout.forEach(function (row) {
-    var k = trackKey(row.tr);
-    html += '<div class="th' + (row.hidden ? " hid" : "") + (row.tr.muted ? " muted" : "") + '" data-k="' + k + '" style="top:' + row.y + "px;height:" + row.h + 'px" title="' +
-      (row.hidden ? "Show " : "Hide ") + k + " in the navigator" + (row.tr.muted ? " (track output is off in Premiere)" : "") + '">' + (row.h >= 10 ? k : "") + "</div>";
+    var k = trackKey(row.tr), y = row.y - RULER, a = row.tr.k === "A";
+    var cls = "th" + (a ? " a" : "") + (row.hidden ? " hid" : "") + (row.tr.muted ? " muted" : "") + (row.h < 22 ? " small" : "") + (row.h < 14 ? " tiny" : "");
+    var tgt = row.tr.targeted ? ' style="background:' + BLUE + ';border-color:' + BLUE + ';color:#fff"' : "";
+    html += '<div class="' + cls + '" data-k="' + k + '" style="top:' + y + "px;height:" + row.h + 'px">' +
+      '<span class="eye" data-act="hide" title="' + (row.hidden ? "Show " : "Hide ") + k + ' in the navigator (Premiere is not changed)">' + (a ? (row.hidden ? SPK_OFF : SPK) : (row.hidden ? EYE_OFF : EYE)) + "</span>" +
+      '<span class="nm" data-act="target"' + tgt + ' title="Track targeting: click to toggle ' + k + ' in Premiere' + (row.tr.muted ? " (track output is off in Premiere)" : "") + '">' + k + "</span>" +
+      '<span class="tn">' + (row.tr.name !== k ? row.tr.name.replace(/[<&]/g, "") : "") + "</span>" +
+      '<div class="grip" data-act="grip" title="Drag to change the height of ' + k + '"></div></div>';
   });
   if (el.innerHTML !== html) el.innerHTML = html;
+}
+function drawZoom() {
+  var s = state.snap, th = $("zthumb"), trk = $("ztrack");
+  if (!s || s.none || !state.view.pps) { th.style.left = "0px"; th.style.width = "100%"; return; }
+  var W = trk.clientWidth, vis = cv.clientWidth / state.view.pps, total = Math.max(s.end, state.view.start + vis);
+  th.style.left = (state.view.start / total * W) + "px";
+  th.style.width = Math.max(22, Math.min(W, vis / total * W)) + "px";
 }
 function drawLegend() {
   var items = [];
@@ -293,20 +425,31 @@ function drawSeqList() {
   if (sel.getAttribute("data-html") !== html) { sel.innerHTML = html; sel.setAttribute("data-html", html); }
   sel.value = s.none ? "" : s.id;
 }
+var TOOLS = [["select", "V", "Selection tool (V)"], ["forward", "A", "Track Select Forward (A): clips from the click on; Shift-click = that track only"],
+  ["backward", "⇧A", "Track Select Backward (Shift+A): clips up to the click; Shift-click = that track only"]];
 function drawButtons() {
   Array.prototype.forEach.call(document.querySelectorAll("[data-colour]"), function (b) { b.classList.toggle("on", b.getAttribute("data-colour") === prefs.colour); });
-  var html = '<span class="lbl">Show</span>' + TYPES.map(function (t) {
+  $("types").innerHTML = '<span class="lbl">Show</span>' + TYPES.map(function (t) {
     return '<button data-type="' + t.id + '" class="' + (prefs.hideTypes[t.id] ? "off" : "") + '" title="Show or hide ' + t.label.toLowerCase() + ' clips">' + t.label + "</button>";
   }).join("");
-  $("types").innerHTML = html;
+  $("tools").innerHTML = TOOLS.map(function (t) { return '<button data-tool="' + t[0] + '" class="' + (state.tool === t[0] ? "on" : "") + '" title="' + t[2] + '">' + t[1] + "</button>"; }).join("");
+  cv.style.cursor = state.tool === "select" ? "default" : "e-resize";
 }
+function setTool(t) { state.tool = t; drawButtons(); }
 
 // ---- Input ----
+function canvasXY(e) { var r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
 function wire() {
   on($("prev"), "click", function () { step(-1); });
   on($("next"), "click", function () { step(1); });
-  on($("fit"), "click", function () { fit(); draw(); });
+  on($("zin"), "click", function () { zoomKey(1.6); });
+  on($("zout"), "click", function () { zoomKey(1 / 1.6); });
+  on($("zfit"), "click", function () { fit(); draw(); });
   on($("refresh"), "click", function () { state.cams = {}; full(); });
+  on($("selall"), "click", function () { select({ all: true }); });
+  on($("selnone"), "click", function () { select({ none: true }); });
+  on($("tgtall"), "click", function () { target({ all: true, on: true }); });
+  on($("tgtnone"), "click", function () { target({ all: true, on: false }); });
   on($("seq"), "change", function (e) {
     var id = e.target.value; if (!id) return;
     msg("Opening…");
@@ -316,52 +459,120 @@ function wire() {
     var b = e.target.closest("button"); if (!b) return;
     if (b.hasAttribute("data-colour")) { prefs.colour = b.getAttribute("data-colour"); savePrefs(); drawButtons(); if (prefs.colour === "camera") readCameras(); draw(); }
     if (b.hasAttribute("data-type")) { var t = b.getAttribute("data-type"); prefs.hideTypes[t] = !prefs.hideTypes[t]; savePrefs(); drawButtons(); draw(); }
+    if (b.hasAttribute("data-tool")) setTool(b.getAttribute("data-tool"));
   });
-  on($("heads"), "click", function (e) {
+  // Track headers: eye (navigator only), targeting box, height grip, Alt+scroll height.
+  on($("heads"), "mousedown", function (e) {
     var d = e.target.closest(".th"); if (!d || !state.snap) return;
-    var id = state.snap.id, k = d.getAttribute("data-k");
-    prefs.hideTracks[id] = prefs.hideTracks[id] || {};
-    if (prefs.hideTracks[id][k]) delete prefs.hideTracks[id][k]; else prefs.hideTracks[id][k] = true;
-    savePrefs(); draw();
+    var k = d.getAttribute("data-k"), a = e.target.closest("[data-act]"), what = a && a.getAttribute("data-act");
+    var row = state.layout.filter(function (r) { return trackKey(r.tr) === k; })[0];
+    if (what === "grip") { state.drag = { grip: k, y0: e.clientY, h0: row.h }; e.preventDefault(); return; }
+    if (what === "hide") {
+      var id = state.snap.id;
+      prefs.hideTracks[id] = prefs.hideTracks[id] || {};
+      if (prefs.hideTracks[id][k]) delete prefs.hideTracks[id][k]; else prefs.hideTracks[id][k] = true;
+      savePrefs(); draw(); return;
+    }
+    if (what === "target") target({ tracks: [{ kind: row.tr.k, track: row.tr.i, on: !row.tr.targeted }] });
   });
+  on($("heads"), "wheel", function (e) {
+    var d = e.target.closest(".th"); if (!d) return;
+    e.preventDefault();
+    if (e.altKey) { var k = d.getAttribute("data-k"), row = state.layout.filter(function (r) { return trackKey(r.tr) === k; })[0]; setHeight(k, row.h * (e.deltaY < 0 ? 1.15 : 0.87)); }
+    else { state.vScroll += e.deltaY; draw(); }
+  }, { passive: false });
   on(cv, "mousedown", function (e) {
     if (!state.snap || state.snap.none) return;
-    var r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    if (y < RULER) { state.drag = { ruler: true }; scrubTo(x); return; }
-    var hit = hitTest(x, y);
-    goTo(Math.max(0, Math.min(state.snap.end, x2t(x))), hit);
+    var p = canvasXY(e);
+    if (p.y < RULER) { state.drag = { ruler: true }; scrubTo(p.x); return; }
+    var hit = hitTest(p.x, p.y), t = Math.max(0, Math.min(state.snap.end, x2t(p.x)));
+    if (state.tool !== "select") {
+      var args = { from: t, back: state.tool === "backward", mode: e.shiftKey && !hit ? "add" : "replace" };
+      var row = rowAt(p.y);
+      if (e.shiftKey && row) { args.kind = row.tr.k; args.track = row.tr.i; args.mode = "replace"; }
+      select(args); return;
+    }
+    if (hit) {
+      if (e.shiftKey || e.metaKey) { select({ items: [itemArg(hit)], mode: "toggle" }); return; }
+      goTo(t, hit); return;
+    }
+    state.drag = { box: true, x0: p.x, y0: p.y, x1: p.x, y1: p.y, add: e.shiftKey };
   });
   on(window, "mousemove", function (e) {
-    var r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    if (state.drag) { scrubTo(x); return; }
-    var tip = $("tip");
-    var hit = x >= 0 && y >= 0 && x < r.width && y < r.height ? hitTest(x, y) : null;
+    var d = state.drag;
+    if (d && d.grip) { setHeight(d.grip, d.h0 + e.clientY - d.y0); return; }
+    if (d && d.zoom) { zoomDrag(e); return; }
+    var p = canvasXY(e);
+    if (d && d.ruler) { scrubTo(p.x); return; }
+    if (d && d.box) { d.x1 = p.x; d.y1 = p.y; draw(); return; }
+    var tip = $("tip"), r = cv.getBoundingClientRect();
+    var hit = p.x >= 0 && p.y >= RULER && p.x < r.width && p.y < r.height ? hitTest(p.x, p.y) : null;
     if (!hit) { tip.style.display = "none"; return; }
-    var c = hit.c, extra = prefs.colour === "camera" && state.cams[c.p] ? " · " + state.cams[c.p] : prefs.colour === "label" && LABELS[c.l] ? " · " + LABELS[c.l][0] : "";
+    var c = hit.c, extra = prefs.colour === "camera" && state.cams[c.p] ? " · " + state.cams[c.p] : LABELS[c.l] ? " · " + LABELS[c.l][0] : "";
     tip.textContent = trackKey(hit.tr) + "  " + c.n + extra + "  " + tc(c.s, state.snap.fps) + " – " + tc(c.e, state.snap.fps) + (c.d ? "  (disabled)" : "");
     tip.style.display = "block"; tip.style.left = Math.min(e.clientX + 12, window.innerWidth - 370) + "px"; tip.style.top = (e.clientY + 14) + "px";
   });
-  on(window, "mouseup", function () { if (state.drag) { state.drag = null; act("go", { id: state.snap.id, t: state.pos }).then(function (r) { if (r && r.ok) state.pos = r.pos; draw(); }); } });
+  on(window, "mouseup", function () {
+    var d = state.drag; if (!d) return;
+    state.drag = null;
+    if (d.ruler) { movePlayhead(state.pos); return; }
+    if (d.box) {
+      if (Math.abs(d.x1 - d.x0) < 3 && Math.abs(d.y1 - d.y0) < 3) { if (!d.add) select({ none: true }); draw(); return; }
+      var items = clipsInBox(d.x0, d.y0, d.x1, d.y1).map(itemArg);
+      draw();
+      if (items.length || !d.add) select({ items: items, mode: d.add ? "add" : "replace" });
+    }
+  });
   on(cv, "wheel", function (e) {
     e.preventDefault();
-    var r = cv.getBoundingClientRect(), x = e.clientX - r.left;
-    if (e.ctrlKey || e.metaKey || e.altKey) {
-      var t = x2t(x), k = Math.exp(-e.deltaY * 0.01);
-      state.view.pps = Math.max(0.5 * (cv.clientWidth - 8) / Math.max(1, state.snap.end), Math.min(400, state.view.pps * k));
-      state.view.start = Math.max(0, t - x / state.view.pps);
-    } else {
-      var d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      state.view.start = Math.max(0, Math.min(state.snap.end - 1, state.view.start + d / state.view.pps));
-    }
+    var p = canvasXY(e);
+    if (e.ctrlKey || e.metaKey || e.altKey) { zoomAt(Math.exp(-e.deltaY * 0.01), x2t(p.x), p.x); return; }
+    var overflow = state.contentH > cv.clientHeight - RULER;
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey || !overflow) {
+      var dd = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      state.view.start += dd / state.view.pps; clampView();
+    } else state.vScroll += e.deltaY;
     state.fitted = true; draw();
   }, { passive: false });
+  // Zoom bar: drag the bar to scroll, its round ends to zoom (like Premiere's).
+  on($("zthumb"), "mousedown", function (e) {
+    if (!state.snap || state.snap.none) return;
+    var h = e.target.classList.contains("h") ? (e.target.classList.contains("l") ? "l" : "r") : "m";
+    var vis = cv.clientWidth / state.view.pps;
+    state.drag = { zoom: h, x0: e.clientX, start0: state.view.start, end0: state.view.start + vis, total: Math.max(state.snap.end, state.view.start + vis) };
+    e.preventDefault(); e.stopPropagation();
+  });
   on(window, "keydown", function (e) {
     if (e.target && /^(SELECT|INPUT)$/.test(e.target.tagName)) return;
-    if (e.key === "ArrowRight") { step(1); e.preventDefault(); }
-    else if (e.key === "ArrowLeft") { step(-1); e.preventDefault(); }
-    else if (e.key === "f" || e.key === "F") { fit(); draw(); }
+    var cmd = e.metaKey || e.ctrlKey, k = e.key, done = true;
+    if (cmd && (k === "a" || k === "A")) select(e.shiftKey ? { none: true } : { all: true });
+    else if (cmd) done = false;
+    else if (k === "ArrowDown") step(1);
+    else if (k === "ArrowUp") step(-1);
+    else if (k === "ArrowRight") nudge(e.shiftKey ? 5 : 1);
+    else if (k === "ArrowLeft") nudge(e.shiftKey ? -5 : -1);
+    else if (k === "Home") movePlayhead(0);
+    else if (k === "End") movePlayhead(state.snap ? state.snap.end : 0);
+    else if (e.shiftKey && (k === "+" || k === "=")) allHeights(1);
+    else if (e.shiftKey && (k === "_" || k === "-")) allHeights(-1);
+    else if (k === "=" || k === "+") zoomKey(1.6);
+    else if (k === "-") zoomKey(1 / 1.6);
+    else if (k === "\\") { fit(); draw(); }
+    else if (k === "v" || k === "V") setTool("select");
+    else if (k === "a" || k === "A") setTool(e.shiftKey ? "backward" : "forward");
+    else if (k === "Escape") { setTool("select"); }
+    else done = false;
+    if (done) e.preventDefault();
   });
-  on(window, "resize", function () { if (state.view.pps && state.snap && !state.snap.none) { var full0 = Math.abs(state.view.pps * state.snap.end - (cv.clientWidth - 8)) < 40; if (full0) fit(); } draw(); });
+  on(window, "resize", function () { if (state.view.pps && state.snap && !state.snap.none && Math.abs(state.view.pps - fitPps()) / fitPps() < 0.05) fit(); draw(); });
+}
+function zoomDrag(e) {
+  var d = state.drag, W = $("ztrack").clientWidth, dt = (e.clientX - d.x0) / W * d.total, a = d.start0, b = d.end0, minDur = cv.clientWidth / maxPps();
+  if (d.zoom === "m") { a += dt; b += dt; if (a < 0) { b -= a; a = 0; } }
+  else if (d.zoom === "l") a = Math.max(0, Math.min(b - minDur, a + dt));
+  else b = Math.max(a + minDur, b + dt);
+  state.view.start = a; state.view.pps = cv.clientWidth / (b - a); state.fitted = true;
+  clampView(); draw();
 }
 var scrubPending = false;
 function scrubTo(x) {
