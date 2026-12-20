@@ -55,6 +55,7 @@ var DEFAULTS = { colour: "label", snap: true, linked: true, thumbs: true, waves:
   fxBadges: true, followSel: false, clickMoves: true, smooth: true, autoscroll: "page" };
 Object.keys(DEFAULTS).forEach(function (k) { if (prefs[k] === undefined) prefs[k] = DEFAULTS[k]; });
 prefs.hideTypes = prefs.hideTypes || {};
+prefs.hideCams = prefs.hideCams || {};
 // Lee, 18 Dec: no sound in Color mode. Audio tracks start hidden (once, also on Macs that
 // already saved settings); the Audio button under Show brings them back.
 if (!prefs.audioOffV1) { prefs.hideTypes.audio = true; prefs.audioOffV1 = true; }
@@ -103,8 +104,8 @@ function full() {
     state.snap = r; state.sig = r.sig; state.pos = r.pos || 0; setSel(r.sel);
     if (changedSeq) { state.fitted = false; state.vScroll = 0; }
     drawSeqList();
-    if (prefs.colour === "camera") readCameras();
-    draw();
+    readCameras(); // cameras are always detected (camera picker), cached per file
+    drawCams(); draw();
   });
 }
 var lastPoll = 0;
@@ -135,7 +136,7 @@ function readCameras() {
   state.camBusy = true;
   camera.detect(list, { cacheFile: CAMERA_CACHE, status: msg }).then(function (done) {
     done.forEach(function (c) { state.cams[c.path] = c.camera || ""; });
-    state.camBusy = false; msg(""); draw();
+    state.camBusy = false; msg(""); drawCams(); draw();
   }, function (e) { state.camBusy = false; msg("Cameras: " + e.message); });
 }
 
@@ -263,7 +264,50 @@ function followPlay(moved) {
 function pageView(dir) { if (!live()) return; var vis = cv.clientWidth / state.view.pps; state.view.start = Math.max(0, state.view.start + dir * vis); clampView(); draw(); }
 
 // ---- Clip helpers ----
-function typeShown(c) { return !prefs.hideTypes[c.t]; }
+function typeShown(c) { return !prefs.hideTypes[c.t] && camShown(c); }
+// Camera picker (Lee, 20 Dec): cameras are read from the files; each can be shown or hidden.
+// Video and stills whose file names no camera show as "Other". Not read yet = shown.
+var OTHER_CAM = "Other";
+function camOf(c) {
+  if (c.t !== "video" && c.t !== "still") return null;
+  var n = state.cams[c.p];
+  return n === undefined ? null : (n || OTHER_CAM);
+}
+function camShown(c) { var n = camOf(c); return !n || !prefs.hideCams[n]; }
+function camList() {
+  var names = camerasInUse(), other = false;
+  if (live()) state.snap.video.forEach(function (tr) { tr.clips.forEach(function (c) { if (camOf(c) === OTHER_CAM) other = true; }); });
+  return other ? names.concat([OTHER_CAM]) : names;
+}
+function drawCams() {
+  var el = $("cams"); if (!el) return;
+  var list = camList();
+  if (!list.length) { el.innerHTML = state.camBusy ? '<span class="lbl">Cameras…</span>' : ""; return; }
+  var cols = camerasInUse();
+  el.innerHTML = '<span class="lbl">Cameras</span>' + list.map(function (n) {
+    var i = cols.indexOf(n), dot = i >= 0 ? CAM_COLOURS[i % CAM_COLOURS.length] : "#6a6a6a";
+    return '<button data-cam="' + n.replace(/["<&]/g, "") + '" class="' + (prefs.hideCams[n] ? "off" : "") +
+      '" title="Click: show or hide ' + n.replace(/["<&]/g, "") + ' clips. Opt-click: only this camera. Cmd-click: select its clips in Premiere."><i style="background:' + dot + '"></i>' + n.replace(/[<&]/g, "") + "</button>";
+  }).join("") + '<button id="camsel" title="Select every clip from the cameras shown (on tracks that are on)">Select</button>';
+}
+function camClick(n, e) {
+  var list = camList();
+  if (e.metaKey) return selectCameras([n], e.shiftKey);
+  if (e.altKey) { var solo = list.every(function (x) { return x === n || prefs.hideCams[x]; }) && !prefs.hideCams[n]; list.forEach(function (x) { prefs.hideCams[x] = solo ? false : x !== n; }); }
+  else prefs.hideCams[n] = !prefs.hideCams[n];
+  savePrefs(); drawCams(); draw();
+}
+// Select the clips of some cameras in Premiere (shown video tracks only; linked sound comes too).
+function selectCameras(names, add) {
+  if (!live()) return;
+  var items = [];
+  state.snap.video.filter(trackShown).forEach(function (tr) {
+    tr.clips.forEach(function (c) { var n = camOf(c); if (n && names.indexOf(n) >= 0 && !prefs.hideTypes[c.t] && !c.d) items.push(itemArg({ tr: tr, c: c })); });
+  });
+  if (!items.length) { msg("No clips from " + names.join(", ") + " on the shown tracks."); return; }
+  msg(items.length + " clip" + (items.length > 1 ? "s" : "") + " from " + names.join(", "));
+  return select({ items: items, mode: add ? "add" : "replace", linked: prefs.linked });
+}
 function colourOf(c) {
   if (c.off) return "#b8302a";
   if (prefs.colour === "label") return c.l >= 0 && LABELS[c.l] ? LABELS[c.l][1] : "#6a6a6a";
@@ -798,6 +842,8 @@ function wire() {
     if (b.hasAttribute("data-colour")) { prefs.colour = b.getAttribute("data-colour"); savePrefs(); drawButtons(); if (prefs.colour === "camera") readCameras(); draw(); }
     if (b.hasAttribute("data-type")) { var t = b.getAttribute("data-type"); prefs.hideTypes[t] = !prefs.hideTypes[t]; savePrefs(); drawButtons(); draw(); }
     if (b.hasAttribute("data-tool")) setTool(b.getAttribute("data-tool"));
+    if (b.hasAttribute("data-cam")) camClick(b.getAttribute("data-cam"), e);
+    if (b.id === "camsel") selectCameras(camList().filter(function (n) { return !prefs.hideCams[n]; }), e.shiftKey);
   });
   // Timecode field
   // Select the whole timecode on focus; the first mouseup would otherwise drop that selection.
