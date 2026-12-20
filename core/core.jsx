@@ -247,6 +247,55 @@ var PenyToolkit = $.global.PenyToolkit;
     return ids;
   };
   T.trackLabel = function (kind, t) { return (kind === "video" ? "V" : "A") + (t + 1); };
+  // QE audio clips for DOM clips (20 Dec 2026). QE's audio track numbers do not always match
+  // the DOM's: on Lee's "HWR_Ep_4_Build_V5 ... LEE SOUND" copy QE had no clip at the DOM track
+  // number + start for A6-A19 (A1-A4, A21 fine), so every Hard Limiter add failed with "QE item
+  // not found". T.qeAudioIndex reads every QE audio track once: start ticks -> [{track, end,
+  // name}]. T.qeAudioItem tries the DOM track number first; else it looks the clip up in the
+  // index by start AND end ticks (name breaks ties), takes only a single fit, and reads that
+  // QE track again so the item handed back is fresh.
+  // -> {item, track: QE track index, moved: true when not the DOM number} or {error}
+  function qeClipsAt(qs, t, ws) {
+    var out = [], qt = null, n = 0;
+    try { qt = qs.getAudioTrackAt(t); n = qt ? qt.numItems : 0; } catch (e) { return out; }
+    for (var i = 0; i < n; i++) {
+      var qi = null;
+      try { qi = qt.getItemAt(i); if (!qi || String(qi.type) !== "Clip") continue; if (ws !== null && String(qi.start.ticks) !== ws) continue; } catch (e1) { continue; }
+      out.push(qi);
+    }
+    return out;
+  }
+  T.qeAudioIndex = function (qs, domTracks) {
+    var idx = {}, count = 0;
+    try { count = Number(qs.numAudioTracks); } catch (e) { count = 0; }
+    if (!(count > 0)) count = (domTracks || 0) + 16;
+    for (var t = 0; t < count; t++) {
+      var got = qeClipsAt(qs, t, null);
+      for (var g = 0; g < got.length; g++) {
+        try {
+          var k = String(got[g].start.ticks);
+          (idx[k] = idx[k] || []).push({ track: t, end: String(got[g].end.ticks), name: String(got[g].name) });
+        } catch (e2) {}
+      }
+    }
+    return idx;
+  };
+  T.qeAudioItem = function (qs, track, item, index) {
+    var ws = String(item.start.ticks), we = String(item.end.ticks), wn = String(item.name), s;
+    var same = qeClipsAt(qs, track, ws);
+    if (same.length === 1) return { item: same[0], track: track, moved: false };
+    for (s = 0; s < same.length; s++) if (String(same[s].name) === wn) return { item: same[s], track: track, moved: false };
+    if (!index) return { error: "QE item not found" };
+    var c = index[ws] || [], hits = [], named = [];
+    for (s = 0; s < c.length; s++) if (c[s].track !== track && c[s].end === we) hits.push(c[s]);
+    for (s = 0; s < hits.length; s++) if (hits[s].name === wn) named.push(hits[s]);
+    var pick = hits.length === 1 ? hits[0] : named.length === 1 ? named[0] : null;
+    if (!pick) return { error: hits.length ? "QE item not found (" + hits.length + " QE clips fit, none for sure)" : "QE item not found on any QE audio track" };
+    var fresh = qeClipsAt(qs, pick.track, ws), f = [];
+    for (s = 0; s < fresh.length; s++) { try { if (String(fresh[s].end.ticks) === we && (hits.length === 1 || String(fresh[s].name) === wn)) f.push(fresh[s]); } catch (e3) {} }
+    if (f.length !== 1) return { error: "QE item not found (QE track " + (pick.track + 1) + " changed)" };
+    return { item: f[0], track: pick.track, moved: true };
+  };
 
   // ---- Media Encoder renders (6 Nov 2026: Premiere stays usable while they render) ----
   // Queues seq to Media Encoder and returns at once. When the job ends, Media Encoder calls

@@ -72,18 +72,32 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
   }
   // Adds an audio effect (Amplify, Hard Limiter) through QE, matched by track and start ticks (as Sound Pass).
   function addAmp(track, item) { return addFx(track, item, AMP); }
+  // QE track numbers can differ from the DOM's (20 Dec 2026): T.qeAudioItem falls back to an
+  // index of every QE audio track, built once per run. qeMoved notes where clips were found.
+  var qeIndex = null, qeMoved = {};
+  function qeFind(qs, track, item) {
+    var r = T.qeAudioItem(qs, track, item, null);
+    if (r.item) return r;
+    if (!qeIndex) qeIndex = T.qeAudioIndex(qs, seq.audioTracks.numTracks);
+    r = T.qeAudioItem(qs, track, item, qeIndex);
+    if (r.item && r.moved) qeMoved["A" + (track + 1)] = "QE " + (r.track + 1);
+    return r;
+  }
+  function movedNote() {
+    var a = [];
+    for (var k in qeMoved) if (qeMoved.hasOwnProperty(k)) a.push(k + " is " + qeMoved[k]);
+    return a.length ? " QE track numbers differ: " + a.join(", ") + "." : "";
+  }
   function addFx(track, item, name) {
-    try { app.enableQE(); } catch (e0) { return "QE not available"; }
+    try { app.enableQE(); } catch (e) { return "QE not available"; }
     var qs = qe.project.getActiveSequence();
     if (!qs || String(qs.name) !== String(seq.name)) return "QE active sequence is not " + seq.name;
     var fx = qe.project.getAudioEffectByName(name);
     if (!fx) return "QE has no audio effect named " + name;
-    var qt = qs.getAudioTrackAt(track), want = String(item.start.ticks);
-    for (var i = 0; i < qt.numItems; i++) {
-      var qi = qt.getItemAt(i);
-      if (qi && String(qi.type) === "Clip" && String(qi.start.ticks) === want) { qi.addAudioEffect(fx); return null; }
-    }
-    return "QE item not found";
+    var r = qeFind(qs, track, item);
+    if (!r.item) return r.error;
+    r.item.addAudioEffect(fx);
+    return null;
   }
   // Sets our Amplify (the index-th Amplify on the clip, or a new one when index < 0) to db and
   // reads it back. -> {index, db} or {error}
@@ -184,6 +198,17 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
         } catch (e2) {}
       }
     }
+    // Clips QE does not show at their DOM track number: look them up across QE tracks.
+    for (var m = 0; m < tracks.length; m++) {
+      var tm = tracks[m];
+      if (tm >= seq.audioTracks.numTracks) continue;
+      var cl = seq.audioTracks[tm].clips;
+      for (var j = 0; j < cl.numItems; j++) {
+        var key = tm + ":" + cl[j].start.ticks;
+        if (out[key] !== undefined) continue;
+        try { var r = qeFind(qs, tm, cl[j]); if (r.item) out[key] = Number(r.item.staticClipGain); } catch (e3) {}
+      }
+    }
     return out;
   }
 
@@ -224,7 +249,7 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
           gain: gk === undefined ? null : gk, amps: ad, hls: hd, src: src });
       }
     }
-    return T.ok(clips.length + " clip(s).", { clips: clips, noGain: noGain, muted: muted, name: String(seq.name), sequenceId: String(seq.sequenceID), tracks: seq.audioTracks.numTracks });
+    return T.ok(clips.length + " clip(s)." + movedNote(), { clips: clips, noGain: noGain, muted: muted, name: String(seq.name), sequenceId: String(seq.sequenceID), tracks: seq.audioTracks.numTracks, qeMoved: qeMoved });
   }
 
   // Mutes every track not in params.tracks and marks In/Out for the render. -> {saved: {mutes,
@@ -367,7 +392,7 @@ PenyToolkit.skills["level-dialogue"] = function (params) {
       }
       if (ok) done++; else bad.push(p.id + " did not read back");
     }
-    return bad.length ? T.fail(bad.length + " clip(s) did not take the change.", { bad: bad, zeros: zeros, limits: limits }) : T.ok(done + " clip(s) changed and read back.", { zeros: zeros, limits: limits });
+    return bad.length ? T.fail(bad.length + " clip(s) did not take the change." + movedNote(), { bad: bad, zeros: zeros, limits: limits, qeMoved: qeMoved }) : T.ok(done + " clip(s) changed and read back." + movedNote(), { zeros: zeros, limits: limits, qeMoved: qeMoved });
   }
 
   // In to Out only, a clip crossing In or Out: p.range [a, b] in sequence seconds. Outside it
