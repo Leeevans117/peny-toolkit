@@ -254,6 +254,14 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     f.played.length = 0;
     await press("Space"); await press("l"); await press("l"); await press("k"); await press("j"); await press("j"); await press("Space");
     assert.deepStrictEqual(f.played, [1, 2, 4, 0, -1, -2, 0]);
+    // playing from Premiere's own Space: the playhead keeps moving, so the navigator's Space pauses
+    f.played.length = 0; var q = seq();
+    for (var i = 0; i < 4; i++) { q._pos += 0.3; await page.waitForTimeout(280); }
+    await page.keyboard.press("Space"); await page.waitForTimeout(150);
+    assert.deepStrictEqual(f.played, [0], "pauses Premiere's playback");
+    await page.waitForTimeout(800); await page.keyboard.press("Space"); await page.waitForTimeout(150);
+    assert.deepStrictEqual(f.played, [0, 1], "still playhead: Space plays");
+    await press("k");
   });
   await check("double-click a clip opens it in the Source Monitor; right-click menu reveals in Finder; double-click a nest opens it at that frame", async function () {
     var p = await clipXY("V1", 6); await page.mouse.dblclick(p.x, p.y); await page.waitForTimeout(250);

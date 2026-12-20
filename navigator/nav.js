@@ -121,6 +121,7 @@ function poll() {
     if (!stale && !state.speed && state.fullMs < 1500 && Date.now() - state.lastFull > FULL_MS) stale = true; // trims, labels
     if (r.pos !== state.pos) {
       var moved = r.pos - state.pos;
+      state.moves = Date.now() - state.lastPosAt < 700 ? (state.moves || 0) + 1 : 1;
       state.pos = r.pos; state.lastPosAt = Date.now();
       followPlay(moved);
       if (prefs.followSel && !state.speed) selectAtPlayhead(true);
@@ -464,6 +465,9 @@ function play(speed) {
     state.speed = speed; state.lastPosAt = Date.now(); draw();
   });
 }
+// Playback started in Premiere itself (its own Space) also counts: the playhead kept moving
+// over the last polls without the navigator starting it, so Space pauses it.
+function playingInPremiere() { return !state.speed && state.moves >= 2 && Date.now() - state.lastPosAt < 700; }
 function shuttle(dir) {
   var s = state.speed;
   return play(dir > 0 ? (s > 0 ? Math.min(8, s * 2) : 1) : (s < 0 ? Math.max(-8, s * 2) : -1));
@@ -1016,7 +1020,7 @@ function wire() {
     else if (code === "KeyA") setTool(sh ? "backward" : "forward");
     else if (code === "KeyH") setTool("hand");
     else if (code === "KeyZ") setTool("zoom");
-    else if (code === "Space") play(state.speed ? 0 : 1);
+    else if (code === "Space") play(state.speed || playingInPremiere() ? 0 : 1);
     else if (code === "KeyK") play(0);
     else if (code === "KeyL") shuttle(1);
     else if (code === "KeyJ") shuttle(-1);
