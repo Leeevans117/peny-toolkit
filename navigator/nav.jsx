@@ -396,6 +396,31 @@ $.global.PenyToolkit.nav = (function () {
     return { ok: true, clips: out, more: list.length > 40 };
   };
 
+  // Camera labels for Color mode's Clip Grid (scripts cannot select there; its label filter
+  // can show one label). a.paths: media paths to give label a.label; a.restore: {projectItem
+  // nodeId: old label} to put back. Labels are the project item's (ProjectItem.setColorLabel,
+  // the only label call in the scripting API). Returns {changed: {nodeId: label before}}.
+  N.camLabel = function (a) {
+    var seq = seqNow();
+    if (!seq) return { ok: false, error: "No sequence open." };
+    var want = {}, i, changed = {}, done = {}, n = 0, back = 0;
+    for (i = 0; a.paths && i < a.paths.length; i++) want[a.paths[i]] = 1;
+    for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+      var cs = seq.videoTracks[t].clips;
+      for (var c = 0; c < cs.numItems; c++) {
+        var pi = cs[c].projectItem; if (!pi) continue;
+        var id = String(pi.nodeId); if (done[id]) continue;
+        if (a.restore && a.restore[id] !== undefined) { pi.setColorLabel(parseInt(a.restore[id], 10)); done[id] = 1; back++; continue; }
+        var path = ""; try { path = String(pi.getMediaPath()); } catch (eP) {}
+        if (path && want[path]) {
+          var old = -1; try { old = parseInt(pi.getColorLabel(), 10); } catch (eL) {}
+          changed[id] = old; pi.setColorLabel(parseInt(a.label, 10)); done[id] = 1; n++;
+        }
+      }
+    }
+    return { ok: true, changed: changed, labelled: n, restored: back };
+  };
+
   N.open = function (a) {
     var all = app.project.sequences;
     for (var i = 0; i < all.numSequences; i++) {

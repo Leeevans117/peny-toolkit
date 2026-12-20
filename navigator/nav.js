@@ -298,11 +298,53 @@ function drawCams() {
       return '<option value="' + esc(n) + '"' + (n === cur ? " selected" : "") + ">" + esc(n) + " (" + camCount(n) + ")</option>";
     }).join("") + "</select>";
 }
+// Color mode's Clip Grid can't be selected by scripts, but it can filter by label. So picking
+// a camera also gives that camera's clips one label (one not used in the sequence, so the
+// filter shows only them); the labels they had are kept in CAM_LABELS and put back when another
+// camera or All cameras is picked. Lee chose this on 20 Dec ("Label clips by camera").
+var CAM_LABELS = path.join(os.homedir(), ".peny-toolkit", "nav-camera-labels.json");
+var LABEL_PREF = [11, 6, 15, 2, 0, 12, 14, 4, 3, 8, 9, 10, 13, 5, 7, 1]; // Magenta first
+function readCamLabels() { try { return JSON.parse(fs.readFileSync(CAM_LABELS, "utf8")); } catch (e) { return {}; } }
+function writeCamLabels(all) { try { fs.mkdirSync(path.dirname(CAM_LABELS), { recursive: true }); fs.writeFileSync(CAM_LABELS, JSON.stringify(all)); } catch (e) { msg("Labels: " + e.message); } }
+function freeLabel() {
+  var used = {};
+  state.snap.video.concat(state.snap.audio).forEach(function (tr) { tr.clips.forEach(function (c) { used[c.l] = 1; }); });
+  for (var i = 0; i < LABEL_PREF.length; i++) if (!used[LABEL_PREF[i]]) return LABEL_PREF[i];
+  return LABEL_PREF[0];
+}
+function restoreCamLabels() {
+  var all = readCamLabels(), rec = all[state.snap.id];
+  if (rec) state.lastCamLabel = rec.label; // the next camera reuses it, so the Clip Grid filter can stay as it is
+  if (!rec || !rec.changed || !Object.keys(rec.changed).length) return Promise.resolve();
+  return act("camLabel", { id: state.snap.id, restore: rec.changed }).then(function (r) {
+    if (failed(r)) return;
+    delete all[state.snap.id]; writeCamLabels(all);
+  });
+}
+function labelCamera(n) {
+  var paths = [], seen = {};
+  state.snap.video.forEach(function (tr) { tr.clips.forEach(function (c) { if (camOf(c) === n && c.p && !seen[c.p]) { seen[c.p] = 1; paths.push(c.p); } }); });
+  if (!paths.length) return Promise.resolve();
+  var label = state.lastCamLabel !== undefined && state.lastCamLabel !== null ? state.lastCamLabel : freeLabel();
+  return act("camLabel", { id: state.snap.id, paths: paths, label: label }).then(function (r) {
+    if (failed(r)) return;
+    var all = readCamLabels(); all[state.snap.id] = { cam: n, label: label, changed: r.changed }; writeCamLabels(all);
+    state.camLabel = { cam: n, label: label, count: r.labelled };
+  });
+}
 function pickCam(n) {
   var list = camList();
   list.forEach(function (x) { prefs.hideCams[x] = n ? x !== n : false; });
   savePrefs(); drawCams(); draw();
-  if (n) return selectCameras([n]);
+  state.camLabel = null;
+  return restoreCamLabels().then(function () { return n ? labelCamera(n) : null; }).then(function () {
+    return n ? selectCameras([n]) : null;
+  }).then(function () {
+    var L = state.camLabel;
+    if (L) msg(n + ": labelled " + LABELS[L.label][0] + ". In the Clip Grid, filter by the " + LABELS[L.label][0] + " label.");
+    else if (!n) msg("Labels put back.");
+    full();
+  });
 }
 // Select the clips of some cameras in Premiere (shown video tracks only; linked sound comes too).
 function selectCameras(names, add) {
