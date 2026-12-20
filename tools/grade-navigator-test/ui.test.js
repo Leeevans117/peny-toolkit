@@ -298,20 +298,16 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     assert.match(await page.textContent("#legend"), /^Canon EOS R5 Mark IIRED V-Raptor 8K VV/);
     await page.click('[data-colour="label"]');
   });
-  await check("cameras detected automatically; click hides a camera, Opt-click solos, Cmd-click and Select pick its clips in Premiere", async function () {
+  await check("camera dropdown: cameras detected automatically; picking one shows only its clips and selects them in Premiere; All cameras brings all back", async function () {
     await clearSel();
-    var chips = await page.$$eval("#cams [data-cam]", function (b) { return b.map(function (x) { return x.getAttribute("data-cam"); }); });
-    assert.deepStrictEqual(chips, ["Canon EOS R5 Mark II", "RED V-Raptor 8K VV", "Other"]);
-    await page.click('[data-cam="RED V-Raptor 8K VV"]'); await page.waitForTimeout(100);
-    assert.strictEqual(await page.locator('[data-cam="RED V-Raptor 8K VV"].off').count(), 1);
-    var p = await clipXY("V1", 1); await page.mouse.click(p.x, p.y); assert.strictEqual(await sel(), "", "hidden RED clip can't be clicked");
-    await page.click("#camsel"); assert.strictEqual(await sel(), "IMG_0101.MP4,IMG_0101.MP4,Still.jpg");
-    await page.click('[data-cam="RED V-Raptor 8K VV"]');
-    await page.click('[data-cam="Canon EOS R5 Mark II"]', { modifiers: ["Alt"] }); await page.waitForTimeout(100);
-    assert.strictEqual(await page.locator("#cams [data-cam].off").count(), 2, "only Canon shown");
-    await page.click('[data-cam="Canon EOS R5 Mark II"]', { modifiers: ["Alt"] }); await page.waitForTimeout(100);
-    assert.strictEqual(await page.locator("#cams [data-cam].off").count(), 0, "Opt-click again shows all");
-    await page.click('[data-cam="RED V-Raptor 8K VV"]', { modifiers: ["Meta"] }); assert.strictEqual(await sel(), "A001_C003.R3D,A001_C003.R3D");
+    var opts = await page.$$eval("#camdd option", function (o) { return o.map(function (x) { return x.textContent; }); });
+    assert.deepStrictEqual(opts, ["All cameras", "Canon EOS R5 Mark II (2)", "RED V-Raptor 8K VV (1)", "Other (1)"]);
+    await page.selectOption("#camdd", "Canon EOS R5 Mark II"); assert.strictEqual(await sel(), "IMG_0101.MP4,IMG_0101.MP4", "V3 output-off clip left out");
+    var p = await clipXY("V1", 1); await page.mouse.click(p.x, p.y); assert.strictEqual(await sel(), "", "RED clip hidden");
+    assert.strictEqual(await page.inputValue("#camdd"), "Canon EOS R5 Mark II");
+    await page.selectOption("#camdd", "RED V-Raptor 8K VV"); assert.strictEqual(await sel(), "A001_C003.R3D,A001_C003.R3D");
+    await page.selectOption("#camdd", ""); await page.waitForTimeout(100);
+    p = await clipXY("V1", 6); await page.mouse.click(p.x, p.y); assert.strictEqual(await sel(), "IMG_0101.MP4,IMG_0101.MP4", "all shown again");
     await page.click("#selnone"); await sel();
   });
   await shot("final");
