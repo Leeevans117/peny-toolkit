@@ -215,13 +215,14 @@
     if (!qs || String(qs.name) !== String(seq.name)) return "QE active sequence is not " + seq.name;
     var fx = qe.project.getAudioEffectByName(name);
     if (!fx) return "QE has no audio effect named " + name;
-    var qt = qs.getAudioTrackAt(track), want = String(item.start.ticks);
-    for (var i = 0; i < qt.numItems; i++) {
-      var qi = qt.getItemAt(i);
-      if (qi && String(qi.type) === "Clip" && String(qi.start.ticks) === want) { qi.addAudioEffect(fx); return null; }
-    }
-    return "QE item not found at " + T.fmt(item.start.seconds);
+    // QE track numbers can differ from the DOM's (20 Dec 2026): fall back to every QE audio track.
+    var r = T.qeAudioItem(qs, track, item, null);
+    if (!r.item) { if (!qeIndex) qeIndex = T.qeAudioIndex(qs, seq.audioTracks.numTracks); r = T.qeAudioItem(qs, track, item, qeIndex); }
+    if (!r.item) return r.error + " at " + T.fmt(item.start.seconds);
+    r.item.addAudioEffect(fx);
+    return null;
   }
+  var qeIndex = null;
   function near(a, b) { return Math.abs(Number(a) - Number(b)) < 0.0005; }
 
   // params.clips: [{track, nodeId, bypass, boost, max}] (boost/max are Hard Limiter values 0..1).
