@@ -26,6 +26,7 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
       registerKeyEventsInterest: function (j) { (window.__keys = window.__keys || []).push(j); } };
     var path = { join: function () { return Array.prototype.join.call(arguments, "/").replace(/\/+/g, "/"); }, dirname: function (p) { return p.replace(/\/[^\/]*$/, ""); } };
     var cams = { red: "RED V-Raptor 8K VV", canon: "Canon EOS R5 Mark II" };
+    window.__files = a.files;
     var mods = {
       fs: { readFileSync: function (p) { if (a.files[p] === undefined) throw new Error("ENOENT " + p); return a.files[p]; }, statSync: function () { throw new Error("ENOENT"); },
         mkdirSync: function () {}, writeFileSync: function (p, d) { a.files[p] = String(d); } },
@@ -304,19 +305,17 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     var opts = await page.$$eval("#camdd option", function (o) { return o.map(function (x) { return x.textContent; }); });
     assert.deepStrictEqual(opts, ["All cameras", "Canon EOS R5 Mark II (2)", "RED V-Raptor 8K VV (1)", "Other (1)"]);
     var imgPI = seq().videoTracks[0].clips[1].projectItem, redPI = seq().videoTracks[0].clips[0].projectItem;
+    // a label left over from V1.84 (bin labelling) is put back on the next pick
+    redPI.setColorLabel(6);
+    await page.evaluate(function () { window.__files["/Users/test/.peny-toolkit/nav-camera-labels.json"] = JSON.stringify({ "1000": { cam: "RED V-Raptor 8K VV", label: 6, changed: { "pi-A001_C003.R3D": 7 } } }); });
     await page.selectOption("#camdd", "Canon EOS R5 Mark II"); assert.strictEqual(await sel(), "IMG_0101.MP4,IMG_0101.MP4", "V3 output-off clip left out");
-    var L = imgPI.getColorLabel(); assert.notStrictEqual(L, 1, "Canon clips get a new label for the Clip Grid filter");
-    var used = []; [0, 1, 2].forEach(function (t) { seq().videoTracks[t].clips.forEach(function (c) { if (c !== seq().videoTracks[0].clips[1] && c.projectItem && !/\/canon\//.test(c.projectItem.getMediaPath())) used.push(c.projectItem.getColorLabel()); }); });
-    assert(used.indexOf(L) < 0, "label not used by other clips: " + L + " vs " + used);
-    assert.match(await page.textContent("#msg"), /filter by the \w+ label/);
-    assert.match(await page.textContent("#camlab"), /^Clip Grid label: \w+$/, "label shown next to the dropdown");
+    assert.strictEqual(redPI.getColorLabel(), 7, "old bin label put back"); assert.strictEqual(imgPI.getColorLabel(), 1, "no labels changed any more");
+    assert.match(await page.textContent("#camlab"), /Edit > Label/);
     var p = await clipXY("V1", 1); await page.mouse.click(p.x, p.y); assert.strictEqual(await sel(), "", "RED clip hidden");
     assert.strictEqual(await page.inputValue("#camdd"), "Canon EOS R5 Mark II");
     await page.selectOption("#camdd", "RED V-Raptor 8K VV"); assert.strictEqual(await sel(), "A001_C003.R3D,A001_C003.R3D");
-    assert.strictEqual(imgPI.getColorLabel(), 1, "Canon label put back"); assert.strictEqual(redPI.getColorLabel(), L);
     await page.selectOption("#camdd", ""); await page.waitForTimeout(300);
-    assert.strictEqual(redPI.getColorLabel(), 7, "All cameras puts every label back");
-    assert.strictEqual(await page.locator("#camlab").count(), 0, "no label tag once put back");
+    assert.strictEqual(await page.locator("#camlab").count(), 0, "no hint with All cameras");
     p = await clipXY("V1", 6); await page.mouse.click(p.x, p.y); assert.strictEqual(await sel(), "IMG_0101.MP4,IMG_0101.MP4", "all shown again");
     await page.click("#selnone"); await sel();
   });
