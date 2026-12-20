@@ -6,7 +6,9 @@
  *                 time a solid full-frame clip above surely hides them; each comes back with the
  *                 times to render and the box on screen where its slate would sit.
  *   mode "frames": render stills (params.times, seconds) to params.dir, then put the playhead back.
- *   mode "mark":  replace the sequence's earlier "Media offline" scan markers with params.hits.
+ *                 Also lists offline audio clips you would hear (track not muted, clip enabled),
+ *                 inside nests too: audio has no picture, so every one counts.
+ *   mode "mark":  replace the sequence's earlier "Media offline"/"Audio offline" scan markers with params.hits.
  *   mode "clear": remove those markers only.
  *   mode "seek":  move the playhead to params.t (seconds).
  * Changes nothing else. Markers are the only edit, and only ones this tool made are removed. */
@@ -15,7 +17,7 @@ PenyToolkit.skills["offline-scan"] = function (params) {
   params = params || {};
   var seq = T.activeSequence();
   if (!seq) return T.fail("No active sequence. Open the sequence to check.");
-  var MARK_NAME = "Media offline";
+  var MARK_NAME = "Media offline", MARK_AUDIO = "Audio offline";
   var MARK_TAG = "Offline Check:";
   var CAMERA_EXT = { mp4: 1, mov: 1, mxf: 1, r3d: 1, braw: 1, mts: 1, m2ts: 1, avi: 1, m4v: 1, crm: 1, nev: 1, mkv: 1 };
 
@@ -121,6 +123,41 @@ PenyToolkit.skills["offline-scan"] = function (params) {
     for (var i = 0; i < seqs.numSequences; i++) { try { if (String(seqs[i].projectItem.nodeId) === String(pi.nodeId)) return seqs[i]; } catch (e) {} }
     return null;
   }
+  // Offline clips inside a sequence, as spans of top-sequence time. kind "video" or "audio".
+  // toTop maps a time in s to the top sequence; [lo,hi] is the part of s that is used (in s time).
+  // Skips tracks that are off (video eye / audio mute) and disabled clips, like the top level.
+  // label is the path of nests above, e.g. "V2 Nest A > V1". Speed is taken from getSpeed()
+  // (reverse is not followed: the whole window is reported). Nests up to 4 deep.
+  function speedOf(ti) { try { var v = Number(ti.getSpeed()); return isFinite(v) && v > 0 ? v : 1; } catch (e) { return 1; } }
+  function innerOffline(s, kind, toTop, lo, hi, depth, label, out) {
+    if (depth > 4) return out;
+    var tr = kind === "audio" ? s.audioTracks : s.videoTracks, L = kind === "audio" ? "A" : "V";
+    for (var t = 0; t < tr.numTracks; t++) {
+      try { if (tr[t].isMuted()) continue; } catch (e) {}
+      for (var c = 0; c < tr[t].clips.numItems; c++) {
+        var ti = tr[t].clips[c], pi = null;
+        try { if (ti.disabled) continue; } catch (e1) {}
+        try { pi = ti.projectItem; } catch (e2) {}
+        if (!pi) continue;
+        var a = Math.max(ti.start.seconds, lo), b = Math.min(ti.end.seconds, hi);
+        if (b - a < FRAME / 2) continue;
+        var here = (label ? label + " > " : "") + L + (t + 1) + " " + String(ti.name);
+        if (isOffline(pi)) { out.push({ a: toTop(a), b: toTop(b), where: here, path: mediaPath(pi) }); continue; }
+        if (!isSeqItem(pi)) continue;
+        var ns = seqOfItem(pi);
+        if (!ns) continue;
+        // nest time x -> this sequence: start + (x - inPoint) / speed
+        var sp = speedOf(ti), st0 = ti.start.seconds, ip = ti.inPoint.seconds;
+        var nLo = ip + (a - st0) * sp, nHi = ip + (b - st0) * sp;
+        (function (st0, ip, sp) {
+          innerOffline(ns, kind, function (x) { return toTop(st0 + (x - ip) / sp); }, nLo, nHi, depth + 1, here, out);
+        })(st0, ip, sp);
+      }
+    }
+    return out;
+  }
+  function same(x) { return x; }
+
   // [a,b] minus a list of [a,b] spans.
   function subtract(a, b, spans) {
     var out = [[a, b]];
@@ -218,14 +255,28 @@ PenyToolkit.skills["offline-scan"] = function (params) {
         where.samples = sampleList;
         if (notCover.length) where.notCover = notCover;
         where.box = nested ? { x: 0, y: 0, w: 1, h: 1 } : screenBox(rec.ti, frameSize(pi));
+        if (nested) {
+          var nsq0 = seqOfItem(pi), sp0 = speedOf(rec.ti), ip0 = rec.ti.inPoint.seconds, st00 = rec.a;
+          var inner = nsq0 ? innerOffline(nsq0, "video", function (x) { return st00 + (x - ip0) / sp0; }, ip0, ip0 + (rec.b - rec.a) * sp0, 1, "", []) : [];
+          where.inner = [];
+          for (k = 0; k < inner.length; k++) where.inner.push({ start: r3(inner[k].a), end: r3(inner[k].b), where: inner[k].where, path: inner[k].path });
+        }
         where.boxNested = nested ? screenBox(rec.ti, (function () { var nsq = seqOfItem(pi); if (!nsq) return null; var ss = nsq.getSettings(); return { w: Number(ss.videoFrameWidth), h: Number(ss.videoFrameHeight) }; })()) : null;
         totalSamples += sampleList.length;
         counts.toCheck++;
         cands.push(where);
       }
     }
-    return T.ok(counts.offline + " offline clip(s) in \"" + seq.name + "\": " + counts.toCheck + " to check by still, " + counts.fullyCovered + " fully covered, " + counts.disabled + " disabled, " + counts.hiddenTrack + " on hidden tracks.",
-      { sequence: String(seq.name), sequenceId: String(seq.sequenceID), width: SW, height: SH, fps: fps, counts: counts, candidates: cands, totalSamples: totalSamples });
+    // Audio: every offline clip you would hear (track not muted, clip enabled), also inside nests.
+    var aud = innerOffline(seq, "audio", same, 0, 1e9, 0, "", []), audio = [];
+    for (k = 0; k < aud.length; k++) audio.push({ start: r3(snap(aud[k].a)), end: r3(snap(aud[k].b)), where: aud[k].where, path: aud[k].path });
+    audio.sort(function (m, n) { return m.start - n.start; });
+    counts.audio = audio.length;
+    var mutedA = 0;
+    for (t = 0; t < seq.audioTracks.numTracks; t++) { var am = false; try { am = !!seq.audioTracks[t].isMuted(); } catch (eA) {} if (am) mutedA++; }
+    counts.mutedAudioTracks = mutedA;
+    return T.ok(counts.offline + " offline clip(s) in \"" + seq.name + "\": " + counts.toCheck + " to check by still, " + counts.fullyCovered + " fully covered, " + counts.disabled + " disabled, " + counts.hiddenTrack + " on hidden tracks; " + audio.length + " offline audio clip(s) you would hear.",
+      { audio: audio, sequence: String(seq.name), sequenceId: String(seq.sequenceID), width: SW, height: SH, fps: fps, counts: counts, candidates: cands, totalSamples: totalSamples });
   }
 
   if (params.mode === "frames") {
@@ -249,11 +300,12 @@ PenyToolkit.skills["offline-scan"] = function (params) {
     return T.ok(done.length + " still(s) rendered.", { frames: done, missing: miss });
   }
 
+  function ours(m) { var nm = String(m.name); return (nm === MARK_NAME || nm === MARK_AUDIO) && String(m.comments).indexOf(MARK_TAG) === 0; }
   function removeOurs() {
     var removed = 0, ms = seq.markers, m = ms.getFirstMarker(), gone = [];
     while (m) {
       var nx = ms.getNextMarker(m);
-      if (String(m.name) === MARK_NAME && String(m.comments).indexOf(MARK_TAG) === 0) gone.push(m);
+      if (ours(m)) gone.push(m);
       m = nx;
     }
     for (var g = 0; g < gone.length; g++) { ms.deleteMarker(gone[g]); removed++; }
@@ -261,7 +313,7 @@ PenyToolkit.skills["offline-scan"] = function (params) {
   }
   function countOurs() {
     var n = 0, ms = seq.markers, m = ms.getFirstMarker();
-    while (m) { if (String(m.name) === MARK_NAME && String(m.comments).indexOf(MARK_TAG) === 0) n++; m = ms.getNextMarker(m); }
+    while (m) { if (ours(m)) n++; m = ms.getNextMarker(m); }
     return n;
   }
 
@@ -269,7 +321,7 @@ PenyToolkit.skills["offline-scan"] = function (params) {
     var removed = removeOurs(), added = 0, hits = params.mode === "mark" ? (params.hits || []) : [];
     for (var h = 0; h < hits.length; h++) {
       var mk = seq.markers.createMarker(Number(hits[h].start));
-      mk.name = MARK_NAME;
+      mk.name = hits[h].audio ? MARK_AUDIO : MARK_NAME;
       mk.comments = MARK_TAG + " " + hits[h].comment;
       if (hits[h].end > hits[h].start) mk.end = Number(hits[h].end);
       try { mk.setColorByIndex(1); } catch (eC) {} // red
