@@ -309,12 +309,14 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     var used = []; [0, 1, 2].forEach(function (t) { seq().videoTracks[t].clips.forEach(function (c) { if (c !== seq().videoTracks[0].clips[1] && c.projectItem && !/\/canon\//.test(c.projectItem.getMediaPath())) used.push(c.projectItem.getColorLabel()); }); });
     assert(used.indexOf(L) < 0, "label not used by other clips: " + L + " vs " + used);
     assert.match(await page.textContent("#msg"), /filter by the \w+ label/);
+    assert.match(await page.textContent("#camlab"), /^Clip Grid label: \w+$/, "label shown next to the dropdown");
     var p = await clipXY("V1", 1); await page.mouse.click(p.x, p.y); assert.strictEqual(await sel(), "", "RED clip hidden");
     assert.strictEqual(await page.inputValue("#camdd"), "Canon EOS R5 Mark II");
     await page.selectOption("#camdd", "RED V-Raptor 8K VV"); assert.strictEqual(await sel(), "A001_C003.R3D,A001_C003.R3D");
     assert.strictEqual(imgPI.getColorLabel(), 1, "Canon label put back"); assert.strictEqual(redPI.getColorLabel(), L);
     await page.selectOption("#camdd", ""); await page.waitForTimeout(300);
     assert.strictEqual(redPI.getColorLabel(), 7, "All cameras puts every label back");
+    assert.strictEqual(await page.locator("#camlab").count(), 0, "no label tag once put back");
     p = await clipXY("V1", 6); await page.mouse.click(p.x, p.y); assert.strictEqual(await sel(), "IMG_0101.MP4,IMG_0101.MP4", "all shown again");
     await page.click("#selnone"); await sel();
   });

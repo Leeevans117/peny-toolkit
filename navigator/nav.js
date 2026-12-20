@@ -296,7 +296,15 @@ function drawCams() {
   el.innerHTML = '<select id="camdd" title="Show one camera and select its clips in Premiere">' +
     '<option value="">All cameras</option>' + list.map(function (n) {
       return '<option value="' + esc(n) + '"' + (n === cur ? " selected" : "") + ">" + esc(n) + " (" + camCount(n) + ")</option>";
-    }).join("") + "</select>";
+    }).join("") + "</select>" + camLabelTag();
+}
+// Next to the dropdown: which label the picked camera's clips have, for the Clip Grid filter.
+function camLabelTag() {
+  var rec = live() ? readCamLabels()[state.snap.id] : null;
+  if (!rec || !LABELS[rec.label]) return "";
+  var L = LABELS[rec.label];
+  return '<span id="camlab" title="In Color mode, filter the Clip Grid by this label to see only this camera">' +
+    '<i style="background:' + L[1] + '"></i>Clip Grid label: <b>' + L[0] + "</b></span>";
 }
 // Color mode's Clip Grid can't be selected by scripts, but it can filter by label. So picking
 // a camera also gives that camera's clips one label (one not used in the sequence, so the
@@ -341,6 +349,7 @@ function pickCam(n) {
     return n ? selectCameras([n]) : null;
   }).then(function () {
     var L = state.camLabel;
+    drawCams();
     if (L) msg(n + ": labelled " + LABELS[L.label][0] + ". In the Clip Grid, filter by the " + LABELS[L.label][0] + " label.");
     else if (!n) msg("Labels put back.");
     full();
