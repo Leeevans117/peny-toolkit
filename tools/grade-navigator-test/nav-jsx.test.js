@@ -166,4 +166,10 @@ check("linked selection brings linked sound only, never a linked video angle on 
   var sel = q.getSelection();
   assert.deepStrictEqual(sel.map(function (c) { return c.name + ":" + c.mediaType; }).sort(), ["A001_C003.R3D:Audio", "A001_C003.R3D:Video"]);
 });
+check("camera labels: label a camera's project items, remember the old labels, put them back", function () {
+  var x = fresh(), q = x.g.seqs[0], pi = q.videoTracks[0].clips[1].projectItem;
+  var r = x.C("camLabel", { paths: ["/media/canon/IMG_0101.MP4"], label: 11 });
+  assert.strictEqual(r.labelled, 1); assert.deepStrictEqual(r.changed, { "pi-IMG_0101.MP4": 1 }); assert.strictEqual(pi.getColorLabel(), 11);
+  r = x.C("camLabel", { restore: r.changed }); assert.strictEqual(r.restored, 1); assert.strictEqual(pi.getColorLabel(), 1);
+});
 console.log(pass + " passed (all)");

@@ -11,7 +11,7 @@
       var it = { name: c.name, nodeId: "n" + (n++), start: time(c.start), end: time(c.end), disabled: !!c.disabled, _sel: false };
       if (c.kind !== "graphic") {
         it.projectItem = { name: c.name, _label: c.label === undefined ? 5 : c.label,
-          getColorLabel: function () { return this._label; },
+          getColorLabel: function () { return this._label; }, setColorLabel: function (v) { this._label = v; log.push("label " + this.name + " " + v); },
           isSequence: function () { return c.kind === "nest"; },
           getMediaPath: function () { return c.kind === "nest" || c.kind === "matte" ? "" : (c.path || "/media/" + c.name); } };
       }
