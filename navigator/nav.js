@@ -444,6 +444,35 @@ function offVideoTracks() {
   var hid = hiddenTracks();
   return state.snap.video.filter(function (tr) { return tr.muted || hid[trackKey(tr)]; }).map(trackKey);
 }
+// Clear colour: first click counts the selected video clips' colour effects, a second click
+// (same selection) removes them; the clips are read again in Premiere, so only real removals count.
+var clearArm = null;
+function clearButton(t) { $("clrcol").textContent = t || "Clear colour"; $("clrcol").classList.toggle("on", !!t); }
+function clearColour() {
+  if (!live()) return;
+  if (clearArm !== null) {
+    var expect = clearArm;
+    clearArm = null; clearButton("Clearing...");
+    return act("clearColour", { id: state.snap.id, expect: expect }).then(function (r) {
+      clearButton();
+      if (failed(r)) return;
+      if (!r.graded) return msg("No colour effects on the selected clips.");
+      var t = "Cleared colour from " + r.cleared + " of " + r.graded + " clip" + (r.graded === 1 ? "" : "s") + " (" + r.removed + " effect" + (r.removed === 1 ? "" : "s") + ")";
+      if (r.failed && r.failed.length) t += ". Not cleared: " + r.failed.join("; ");
+      msg(t + ".");
+      full();
+    });
+  }
+  return act("clearColour", { id: state.snap.id, dry: true }).then(function (r) {
+    clearArm = null; clearButton();
+    if (failed(r)) return;
+    if (!r.clips) return msg("Select the clips to clear first (in the Clip Grid, the timeline or here).");
+    if (!r.graded) return msg("No colour effects on the " + r.clips + " selected clip" + (r.clips === 1 ? "" : "s") + ".");
+    clearArm = r.sig;
+    clearButton("Clear " + r.graded + "?");
+    msg(r.graded + " of " + r.clips + " selected clip" + (r.clips === 1 ? "" : "s") + " have colour (" + r.effects + " effect" + (r.effects === 1 ? "" : "s") + "). Click Clear again to remove it.");
+  });
+}
 function select(args) {
   args.id = state.snap.id;
   if (!args.none) args.skip = offVideoTracks();
@@ -853,6 +882,7 @@ function wire() {
   on($("refresh"), "click", function () { state.cams = {}; state.thumbs = {}; state.waves = {}; full(); });
   on($("selall"), "click", function () { select({ all: true }); });
   on($("selnone"), "click", function () { select({ none: true }); });
+  on($("clrcol"), "click", clearColour);
   on($("tgtall"), "click", function () { target({ all: true, on: true }); });
   on($("tgtnone"), "click", function () { target({ all: true, on: false }); });
   on($("b-snap"), "click", function () { togglePref("snap")(); });
