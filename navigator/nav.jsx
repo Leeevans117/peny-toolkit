@@ -421,6 +421,101 @@ $.global.PenyToolkit.nav = (function () {
     return { ok: true, changed: changed, labelled: n, restored: back };
   };
 
+  // Clear colour (Lee, 21 Dec 2026): take every colour effect off the selected video clips:
+  // Color mode's clip grade (it shows to scripts as "Color Mode Effect", AE.ADBE CompoundComponent,
+  // read on the Mac Studio 27.0.1), Lumetri Color, and the old colour correctors. Motion, Opacity and
+  // other effects stay. Scripting has no documented call to remove one effect, so each one tries
+  // the DOM component's remove(), then the QE component's remove() (undocumented), and the clip
+  // is read again after: only what is really gone counts. a.dry: count only, change nothing.
+  var COLOUR_MATCH = { "AE.ADBE CompoundComponent": 1, "AE.ADBE Lumetri": 1 };
+  var COLOUR_NAMES = { "Color Mode Effect": 1, "Lumetri Color": 1, "Fast Color Corrector": 1, "Three-Way Color Corrector": 1,
+    "RGB Curves": 1, "Luma Curve": 1, "RGB Color Corrector": 1, "Luma Corrector": 1, "Color Balance": 1, "Color Balance (HLS)": 1,
+    "Brightness & Contrast": 1, "Tint": 1, "Leave Color": 1, "Change Color": 1, "Change to Color": 1, "Channel Mixer": 1, "Video Limiter": 1 };
+  function isColour(cm) {
+    var mn = "", dn = "";
+    try { mn = String(cm.matchName); } catch (e) {}
+    try { dn = String(cm.displayName); } catch (e1) {}
+    return !!(COLOUR_MATCH[mn] || COLOUR_NAMES[dn]);
+  }
+  function colourNames(it) {
+    var out = [];
+    try { var cs = it.components; for (var i = 0; i < cs.numItems; i++) if (isColour(cs[i])) out.push(String(cs[i].displayName)); } catch (e) {}
+    return out;
+  }
+  function methods(o) {
+    var out = [];
+    try { var m = o.reflect.methods; for (var i = 0; i < m.length; i++) out.push(String(m[i].name)); } catch (e) {}
+    return out.join(",");
+  }
+  // The QE clip for a DOM clip: same video track first, then any video track, by start + name (unique only).
+  function qeItem(qs, ti, it) {
+    var want = String(it.start.ticks), nm = String(it.name), hits = [], t, i;
+    function scan(tr) {
+      if (!tr) return;
+      for (i = 0; i < tr.numItems; i++) { var x = tr.getItemAt(i); if (x && String(x.type) === "Clip" && String(x.start.ticks) === want && String(x.name) === nm) hits.push(x); }
+    }
+    try { scan(qs.getVideoTrackAt(ti)); } catch (e) {}
+    if (hits.length === 1) return hits[0];
+    hits = [];
+    for (t = 0; t < qs.numVideoTracks; t++) { try { scan(qs.getVideoTrackAt(t)); } catch (e1) {} }
+    return hits.length === 1 ? hits[0] : null;
+  }
+  N.clearColour = function (a) {
+    var seq = needSeq(a), sel = null, list = [], i, j;
+    try { sel = seq.getSelection(); } catch (e) {}
+    var where = {};
+    for (var t = 0; t < seq.videoTracks.numTracks; t++) { var cs = seq.videoTracks[t].clips; for (j = 0; j < cs.numItems; j++) where[String(cs[j].nodeId)] = t; }
+    for (i = 0; sel && i < sel.length; i++) {
+      var ti = where[String(sel[i].nodeId)];
+      if (ti === undefined) continue; // audio
+      var names = colourNames(sel[i]);
+      list.push({ it: sel[i], t: ti, names: names });
+    }
+    var withFx = 0, fxCount = 0;
+    for (i = 0; i < list.length; i++) if (list[i].names.length) { withFx++; fxCount += list[i].names.length; }
+    var nowSig = selSig(selection(seq));
+    if (a.dry) return { ok: true, clips: list.length, graded: withFx, effects: fxCount, sig: nowSig };
+    if (a.expect !== undefined && a.expect !== nowSig) return { ok: false, error: "The selection changed. Click Clear colour again." };
+    var qs = null, done = 0, gone = 0, failedClips = [], how = {};
+    for (i = 0; i < list.length; i++) {
+      var c = list[i]; if (!c.names.length) continue;
+      var before = c.names.length;
+      // 1. DOM remove() where Premiere has it (bottom up, so indexes stay right)
+      try {
+        var comps = c.it.components;
+        for (j = comps.numItems - 1; j >= 0; j--) if (isColour(comps[j]) && typeof comps[j].remove === "function") { comps[j].remove(); how.dom = 1; }
+      } catch (eD) {}
+      // 2. QE remove() for what is left
+      var left = colourNames(c.it), note = "";
+      if (left.length) {
+        try {
+          if (!qs) { app.enableQE(); qs = qe.project.getActiveSequence(); }
+          var qi = qeItem(qs, c.t, c.it);
+          if (!qi) note = "QE clip not found";
+          else {
+            var want = {}, seen = [], hit = 0; for (j = 0; j < left.length; j++) want[left[j]] = 1;
+            for (j = qi.numComponents - 1; j >= 0; j--) {
+              var qc = qi.getComponentAt(j), qn = "";
+              try { qn = String(qc.name); } catch (eN) {}
+              seen.push(qn);
+              if (!want[qn]) continue;
+              hit++;
+              if (typeof qc.remove === "function") { qc.remove(); how.qe = 1; }
+              else if (!note) note = "no remove() on QE effect (has: " + methods(qc) + ")";
+            }
+            if (!hit) note = "QE effects are named " + seen.join(", ");
+          }
+        } catch (eQ) { note = String(eQ); }
+        left = colourNames(c.it);
+      }
+      gone += before - left.length;
+      if (!left.length) done++;
+      else failedClips.push(String(c.it.name) + ": " + left.join(", ") + " still on" + (note ? " (" + note + ")" : ""));
+    }
+    return { ok: done > 0 || withFx === 0, clips: list.length, graded: withFx, cleared: done, removed: gone, failed: failedClips, how: how,
+      error: done ? "" : (failedClips.length ? "Nothing removed: " + failedClips[0] : "") };
+  };
+
   N.open = function (a) {
     var all = app.project.sequences;
     for (var i = 0; i < all.numSequences; i++) {

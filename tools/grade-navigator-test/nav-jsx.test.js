@@ -172,4 +172,80 @@ check("camera labels: label a camera's project items, remember the old labels, p
   assert.strictEqual(r.labelled, 1); assert.deepStrictEqual(r.changed, { "pi-IMG_0101.MP4": 1 }); assert.strictEqual(pi.getColorLabel(), 11);
   r = x.C("camLabel", { restore: r.changed }); assert.strictEqual(r.restored, 1); assert.strictEqual(pi.getColorLabel(), 1);
 });
+
+// ---- Clear colour ----
+// Live component list on a fake clip; domRemove gives each component a remove() like a DOM that has one.
+function setFx(it, names, domRemove) {
+  var arr = names.map(function (n) {
+    var mn = n === "Color Mode Effect" ? "AE.ADBE CompoundComponent" : n === "Lumetri Color" ? "AE.ADBE Lumetri" : "AE.ADBE " + n;
+    var c = { displayName: n, matchName: mn, properties: { numItems: 0 } };
+    if (domRemove) c.remove = function () { arr.splice(arr.indexOf(c), 1); };
+    return c;
+  });
+  var o = {}; Object.defineProperty(o, "numItems", { get: function () { return arr.length; } });
+  for (var i = 0; i < 20; i++) (function (i) { Object.defineProperty(o, i, { get: function () { return arr[i]; } }); }(i));
+  it.components = o; it._arr = arr; return arr;
+}
+// QE mirror of the DOM video tracks; each QE effect's remove() takes the same-named DOM component off.
+function fakeQE(x, qeRemove) {
+  var q = x.g.seqs[0];
+  x.g.qe.project.getActiveSequence = function () {
+    return { numVideoTracks: q.videoTracks.numTracks, getVideoTrackAt: function (t) {
+      var cs = q.videoTracks[t].clips;
+      return { numItems: cs.numItems, getItemAt: function (i) {
+        var it = cs[i];
+        var qi = { type: "Clip", name: it.name, start: { ticks: it.start.ticks }, getComponentAt: function (k) {
+          var c = it._arr[k], o = { name: c.displayName };
+          if (qeRemove) o.remove = function () { it._arr.splice(it._arr.indexOf(c), 1); };
+          else o.reflect = { methods: [{ name: "getParamValue" }, { name: "setParamValue" }] };
+          return o;
+        } };
+        Object.defineProperty(qi, "numComponents", { get: function () { return it._arr.length; } });
+        return qi;
+      } };
+    } };
+  };
+}
+function colourSetup(domRemove) {
+  var x = fresh(), q = x.g.seqs[0], v = q.videoTracks;
+  setFx(v[0].clips[0], ["Opacity", "Motion", "Color Mode Effect", "Lumetri Color", "Lumetri Color", "Gaussian Blur"], domRemove);
+  setFx(v[0].clips[1], ["Opacity", "Motion", "Color Mode Effect"], domRemove);
+  setFx(v[0].clips[2], ["Opacity", "Motion"], domRemove);
+  [v[0].clips[0], v[0].clips[1], v[0].clips[2], q.audioTracks[0].clips[0]].forEach(function (c) { c._sel = true; });
+  return x;
+}
+function left(it) { return it._arr.map(function (c) { return c.displayName; }).join(","); }
+check("clear colour dry run: counts selected video clips with colour, changes nothing", function () {
+  var x = colourSetup(true), v = x.g.seqs[0].videoTracks[0].clips;
+  var r = x.C("clearColour", { id: "1000", dry: true });
+  assert.strictEqual(r.ok, true); assert.strictEqual(r.clips, 3, "audio not counted"); assert.strictEqual(r.graded, 2); assert.strictEqual(r.effects, 4);
+  assert.strictEqual(left(v[0]), "Opacity,Motion,Color Mode Effect,Lumetri Color,Lumetri Color,Gaussian Blur");
+});
+check("clear colour by DOM remove(): Color mode grade + Lumetris gone, Motion/Opacity/other effects stay", function () {
+  var x = colourSetup(true), v = x.g.seqs[0].videoTracks[0].clips;
+  var sig = x.C("clearColour", { id: "1000", dry: true }).sig;
+  var r = x.C("clearColour", { id: "1000", expect: sig });
+  assert.strictEqual(r.ok, true); assert.strictEqual(r.cleared, 2); assert.strictEqual(r.removed, 4); assert.deepStrictEqual(r.failed, []); assert.deepStrictEqual(r.how, { dom: 1 });
+  assert.strictEqual(left(v[0]), "Opacity,Motion,Gaussian Blur"); assert.strictEqual(left(v[1]), "Opacity,Motion");
+});
+check("clear colour falls back to QE remove() when the DOM has none", function () {
+  var x = colourSetup(false), v = x.g.seqs[0].videoTracks[0].clips; fakeQE(x, true);
+  var r = x.C("clearColour", { id: "1000" });
+  assert.strictEqual(r.ok, true); assert.strictEqual(r.cleared, 2); assert.deepStrictEqual(r.how, { qe: 1 });
+  assert.strictEqual(left(v[0]), "Opacity,Motion,Gaussian Blur");
+});
+check("clear colour with no way to remove: ok false, nothing changed, says why", function () {
+  var x = colourSetup(false), v = x.g.seqs[0].videoTracks[0].clips; fakeQE(x, false);
+  var r = x.C("clearColour", { id: "1000" });
+  assert.strictEqual(r.ok, false); assert.strictEqual(r.cleared, 0); assert.strictEqual(r.failed.length, 2);
+  assert(/no remove\(\) on QE effect \(has: getParamValue,setParamValue\)/.test(r.error), r.error);
+  assert.strictEqual(left(v[1]), "Opacity,Motion,Color Mode Effect");
+});
+check("clear colour refuses when the selection changed since the count", function () {
+  var x = colourSetup(true), v = x.g.seqs[0].videoTracks[0].clips;
+  var sig = x.C("clearColour", { id: "1000", dry: true }).sig;
+  v[0]._sel = false;
+  var r = x.C("clearColour", { id: "1000", expect: sig });
+  assert.strictEqual(r.ok, false); assert(/selection changed/.test(r.error)); assert.strictEqual(left(v[1]), "Opacity,Motion,Color Mode Effect");
+});
 console.log(pass + " passed (all)");

@@ -109,6 +109,26 @@ function hostEval(s) { calls.push(s.slice(0, 160)); return String(vm.runInContex
     await press("Meta+a"); assert.strictEqual((await sel()).split(",").length, 9);
     await press("Meta+Shift+a"); assert.strictEqual(await sel(), "");
   });
+  await check("Clear colour: first click counts, second click removes the Lumetri from the selected R3D, Motion stays", async function () {
+    var cs = f.seqs[0].videoTracks[0].clips[0].components, keep = cs.slice();
+    cs.forEach(function (c) { c.remove = function () { cs.splice(cs.indexOf(c), 1); cs.numItems = cs.length; }; });
+    var p = await clipXY("V1", 1); await page.mouse.click(p.x, p.y); await sel();
+    await page.click("#clrcol"); await page.waitForTimeout(150);
+    assert.strictEqual(await page.textContent("#clrcol"), "Clear 1?");
+    assert(/1 of 1 selected clip have colour \(1 effect\)/.test(await page.textContent("#msg")), await page.textContent("#msg"));
+    assert.strictEqual(cs.numItems, 3, "dry run changed nothing");
+    await page.click("#clrcol"); await page.waitForTimeout(300);
+    assert.strictEqual(await page.textContent("#clrcol"), "Clear colour");
+    assert(/Cleared colour from 1 of 1 clip \(1 effect\)/.test(await page.textContent("#msg")), await page.textContent("#msg"));
+    assert.deepStrictEqual(Array.prototype.map.call(cs, function (c) { return c.displayName; }), ["Opacity", "Motion"]);
+    await page.click("#clrcol"); await page.waitForTimeout(150);
+    assert(/No colour effects on the 1 selected clip/.test(await page.textContent("#msg")));
+    await page.click("#selnone"); await sel();
+    await page.click("#clrcol"); await page.waitForTimeout(150);
+    assert(/Select the clips to clear first/.test(await page.textContent("#msg")));
+    keep.forEach(function (c, i) { cs[i] = c; }); cs.numItems = cs.length; // later checks want the Lumetri back
+    await page.click("#refresh"); await page.waitForTimeout(300);
+  });
   await check("D selects the clips at the playhead; Cmd+Down / Cmd+Up select the next / previous clip", async function () {
     seq()._pos = 5; await page.waitForTimeout(400);
     await press("d"); assert.strictEqual(await sel(), "Adjustment Layer,IMG_0101.MP4,IMG_0101.MP4,Music.wav");
