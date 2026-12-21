@@ -882,6 +882,8 @@ function wire() {
   on($("refresh"), "click", function () { state.cams = {}; state.thumbs = {}; state.waves = {}; full(); });
   on($("selall"), "click", function () { select({ all: true }); });
   on($("selnone"), "click", function () { select({ none: true }); });
+  // A soft reload re-runs nav.js but keeps the old index.html, so make the button if it is missing.
+  if (!$("clrcol")) { var b = document.createElement("button"); b.id = "clrcol"; b.textContent = "Clear colour"; b.title = "Remove every colour effect from the selected video clips (click twice)"; $("selnone").parentNode.appendChild(b); }
   on($("clrcol"), "click", clearColour);
   on($("tgtall"), "click", function () { target({ all: true, on: true }); });
   on($("tgtnone"), "click", function () { target({ all: true, on: false }); });
